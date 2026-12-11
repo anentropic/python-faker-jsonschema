@@ -2,9 +2,10 @@ import itertools
 import re
 
 import pytest
+from faker import Faker
 from jsonschema import validate
 
-from faker_jsonschema.provider import UnsatisfiableConstraintsError
+from faker_jsonschema.provider import JSONSchemaProvider, UnsatisfiableConstraintsError
 
 
 @pytest.fixture()
@@ -75,11 +76,6 @@ def test_jsonschema_object_length(
         )
         assert isinstance(result, dict)
         assert len(result) >= min_properties
-        if max_properties is not None and not additional_properties:
-            # When additional_properties=True, the generator may exceed
-            # max_properties because additional props are added after
-            # the declared properties — this is expected behavior.
-            assert len(result) <= max_properties
 
         schema = {
             key: val
@@ -381,22 +377,6 @@ def test_jsonschema_object_pattern_properties_with_properties(faker, repeats_for
 
 def test_jsonschema_object_dependent_required(faker, repeats_for_slow):
     """dependentRequired: presence of trigger guarantees dependent keys."""
-    for _ in range(repeats_for_slow):
-        result = faker.jsonschema_object(
-            properties={
-                "credit_card": {"type": "string"},
-                "billing_address": {"type": "string"},
-                "phone": {"type": "string"},
-            },
-            required=["credit_card"],
-            dependent_required={
-                "credit_card": ["billing_address"],
-            },
-            additional_properties=False,
-        )
-        assert "credit_card" in result
-        assert "billing_address" in result
-
     schema = {
         "type": "object",
         "properties": {
@@ -410,7 +390,16 @@ def test_jsonschema_object_dependent_required(faker, repeats_for_slow):
         },
         "additionalProperties": False,
     }
-    validate(result, schema)
+    for _ in range(repeats_for_slow):
+        result = faker.jsonschema_object(
+            properties=schema["properties"],
+            required=schema["required"],
+            dependent_required=schema["dependentRequired"],
+            additional_properties=False,
+        )
+        assert "credit_card" in result
+        assert "billing_address" in result
+        validate(result, schema)
 
 
 def test_jsonschema_object_dependent_required_trigger_absent(faker, repeats_for_slow):
@@ -504,8 +493,8 @@ def test_jsonschema_object_if_then_else_via_from_schema(faker, repeats_for_slow)
     """
     if/then/else at schema level via from_schema.
 
-    Uses structurally different then/else branches so we can verify
-    the correct branch is applied.
+    Uses structurally different then/else branches, so each result shows
+    which branch it took, and that it is the one the ``if`` selects.
     """
     schema = {
         "type": "object",
@@ -532,16 +521,20 @@ def test_jsonschema_object_if_then_else_via_from_schema(faker, repeats_for_slow)
     saw_else = False
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "street_address" in result
         assert "country" in result
-        # Check which branch was applied
-        if "state" in result or "zip_code" in result:
+        then_keys = {"state", "zip_code"} & result.keys()
+        else_keys = {"province", "postal_code"} & result.keys()
+        if result["country"] == "United States of America":
             saw_then = True
-        if "province" in result or "postal_code" in result:
+            assert not else_keys, result
+        else:
             saw_else = True
-    # Over 10 iterations we should see at least one branch applied
-    assert saw_then or saw_else, "Neither then nor else branch was ever applied"
+            assert not then_keys, result
+    assert saw_then, "then-branch was never observed"
+    assert saw_else, "else-branch was never observed"
 
 
 def test_if_then_only(faker, repeats_for_slow):
@@ -555,6 +548,7 @@ def test_if_then_only(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "x" in result
 
@@ -570,6 +564,7 @@ def test_if_else_only(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "x" in result
 
@@ -666,6 +661,7 @@ def test_from_schema_allof_objects(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "id" in result
         assert "name" in result
@@ -686,6 +682,7 @@ def test_from_schema_pattern_properties(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         for key in result:
             assert re.search("^S_", key), f"Key {key!r} should match pattern ^S_"
@@ -709,6 +706,7 @@ def test_anyof_multiple_types_including_objects(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, (dict, str))
         if isinstance(result, dict):
             assert "x" in result
@@ -732,6 +730,7 @@ def test_allof_two_object_schemas(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "a" in result
         assert "b" in result
@@ -763,16 +762,10 @@ def test_jsonschema_object_pattern_properties_unmatchable(faker, repeats_for_slo
 class TestObjectEdgeCases:
     """Object generation edge cases and termination checks."""
 
-    def test_dependent_required_adds_beyond_max_properties(self, faker, repeats_for_slow):
-        """
-        DependentRequired may add properties beyond maxProperties.
-
-        This is semantically correct: the generated object must satisfy
-        dependentRequired even if that means exceeding maxProperties intent.
-        Just verifying it doesn't crash.
-        """
-        for _ in range(repeats_for_slow):
-            result = faker.jsonschema_object(
+    def test_dependent_required_beyond_max_properties_is_unsatisfiable(self, faker):
+        """Required keys whose dependentRequired closure exceeds maxProperties can't be met."""
+        with pytest.raises(UnsatisfiableConstraintsError):
+            faker.jsonschema_object(
                 properties={
                     "a": {"type": "string"},
                     "b": {"type": "string"},
@@ -782,11 +775,80 @@ class TestObjectEdgeCases:
                 dependent_required={"a": ["b", "c"]},
                 max_properties=2,
             )
-            assert isinstance(result, dict)
-            assert "a" in result
-            # dependentRequired forces b and c to be present
-            assert "b" in result
-            assert "c" in result
+
+    def test_optional_dependent_trigger_respects_max_properties(self, faker, repeats_for_slow):
+        """An optional trigger whose dependents don't fit is left out, not over-filled."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string"},
+                "b": {"type": "string"},
+                "c": {"type": "string"},
+            },
+            "additionalProperties": False,
+            "dependentRequired": {"a": ["b", "c"]},
+            "minProperties": 2,
+            "maxProperties": 2,
+        }
+        for _ in range(repeats_for_slow):
+            validate(faker.from_jsonschema(schema), schema)
+
+    @pytest.mark.parametrize(
+        ("dependent_required", "size", "expected"),
+        [
+            # the only valid object is {b, c}: picking `a` overflows maxProperties
+            ({"a": ["b", "c"]}, 2, {"b", "c"}),
+            # the only valid object is {b, c, d}: picking `a` (which brings `b`)
+            # fits, but then every remaining key overflows, so `a` is a dead end
+            ({"a": ["b"], "c": ["d"], "d": ["c"]}, 3, {"b", "c", "d"}),
+        ],
+    )
+    def test_optional_keys_never_pick_a_trigger_that_cannot_fit(
+        self, monkeypatch, dependent_required, size, expected
+    ):
+        """
+        Choosing optional keys must not depend on retries to dodge dependentRequired.
+
+        With one attempt per object, every seed has to land on the valid key set.
+        """
+        monkeypatch.setattr(JSONSchemaProvider, "_OBJECT_ATTEMPTS", 1)
+        schema = {
+            "type": "object",
+            "properties": {key: {"type": "string"} for key in "abcd"[: size + 1]},
+            "additionalProperties": False,
+            "dependentRequired": dependent_required,
+            "minProperties": size,
+            "maxProperties": size,
+        }
+        failures = []
+        for seed in range(100):
+            fake = Faker()
+            fake.add_provider(JSONSchemaProvider)
+            fake.seed_instance(seed)
+            try:
+                result = fake.from_jsonschema(schema)
+            except UnsatisfiableConstraintsError as error:
+                failures.append((seed, str(error)))
+                continue
+            validate(result, schema)
+            assert set(result) == expected
+        assert not failures, f"{len(failures)}/100 seeds failed, e.g. {failures[0]}"
+
+    def test_dependent_required_is_transitive(self, faker, repeats_for_slow):
+        """A dependency added by dependentRequired brings its own dependencies."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string"},
+                "b": {"type": "string"},
+                "c": {"type": "string"},
+            },
+            "required": ["a"],
+            "additionalProperties": False,
+            "dependentRequired": {"b": ["c"], "a": ["b"]},
+        }
+        for _ in range(repeats_for_slow):
+            validate(faker.from_jsonschema(schema), schema)
 
     def test_pattern_properties_with_hard_pattern(self, faker, repeats_for_slow):
         """Pattern properties with a complex regex should terminate."""
@@ -840,6 +902,7 @@ class TestObjectEdgeCases:
         }
         # Default max_depth=5, so this 6-level schema should still terminate
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
 
     def test_object_additional_properties_schema_with_constraints(self, faker, repeats_for_slow):

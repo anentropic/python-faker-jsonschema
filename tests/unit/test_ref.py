@@ -127,6 +127,38 @@ def test_ref_with_sibling_object_keywords(faker, repeats_for_fast):
         validate(result, schema)
 
 
+@pytest.mark.parametrize(
+    "name,ref",
+    [
+        ("a/b", "#/$defs/a~1b"),
+        ("x~y", "#/$defs/x~0y"),
+        ("with space", "#/$defs/with%20space"),
+    ],
+)
+def test_ref_pointer_escapes(faker, repeats_for_fast, name, ref):
+    """JSON Pointer escapes (RFC 6901) and URI percent-encoding are decoded."""
+    schema = {
+        "$defs": {name: {"type": "integer", "minimum": 0, "maximum": 9}},
+        "type": "array",
+        "items": {"$ref": ref},
+        "minItems": 1,
+    }
+    for _ in range(repeats_for_fast):
+        validate(faker.from_jsonschema(schema), schema)
+
+
+def test_ref_pointer_array_index(faker, repeats_for_fast):
+    """A pointer step into an array is an index."""
+    schema = {
+        "type": "array",
+        "prefixItems": [{"type": "integer", "minimum": 0, "maximum": 9}],
+        "items": {"$ref": "#/prefixItems/0"},
+        "minItems": 2,
+    }
+    for _ in range(repeats_for_fast):
+        validate(faker.from_jsonschema(schema), schema)
+
+
 # ── Error cases ──────────────────────────────────────────────────────
 
 

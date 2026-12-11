@@ -1,6 +1,5 @@
 import contextlib
 import datetime
-import inspect
 import itertools
 import json
 import math
@@ -8,28 +7,28 @@ import operator
 import quopri
 import re
 import sys
-import warnings
 from base64 import b16encode, b32encode, b64encode
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum, StrEnum, auto
+from fractions import Fraction
 from functools import partial, reduce, wraps
 from numbers import Number
-from random import shuffle
 from typing import (
     Final,
     Optional,
     TypeVar,
 )
+from urllib.parse import unquote
 
 import pytz
 from faker.providers import BaseProvider
-from hypothesis import strategies as st
 from jsonschema import ValidationError, validate
 from wrapt import ObjectProxy
 
 import js_regex
+from faker_jsonschema._regex import RegexStringGenerator
 
 """
 TODO: rename as OpenAPI
@@ -62,6 +61,10 @@ class NoExampleFoundError(Exception):
 
 class UnsatisfiableConstraintsError(ValueError):
     pass
+
+
+class _ObjectRetryError(UnsatisfiableConstraintsError):
+    """One attempt at an object missed its property-count bounds; another may not."""
 
 
 class NotSet(Enum):
@@ -118,7 +121,7 @@ COMPOUND_TYPES = {
 }
 
 
-StrT = str | bytes
+StrT = str
 
 JsonT = StrT | int | float | bool | None | list["JsonT"] | dict[str, "JsonT"]
 
@@ -127,15 +130,48 @@ SchemaT = dict[str, JsonT]
 _NO_TYPE = "__no_type__"
 
 
+_APPLICATOR_KEYWORDS: Final = ("allOf", "anyOf", "oneOf", "not")
+
+#: Keywords that don't constrain the instance.
+_ANNOTATION_KEYWORDS: Final = frozenset(
+    {
+        "$schema",
+        "$id",
+        "$defs",
+        "definitions",
+        "$comment",
+        "title",
+        "description",
+        "default",
+        "examples",
+        "example",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+    }
+)
+
+
 def type_getter(schema):
-    return schema.get("type", _NO_TYPE)
+    """Group key for compound members: a list of types counts as untyped."""
+    type_ = schema.get("type", _NO_TYPE)
+    return _NO_TYPE if isinstance(type_, list) else type_
+
+
+def _type_names(type_: str | list[str] | None) -> set[TypeName]:
+    """The types a ``type`` keyword allows, with ``integer`` implied by ``number``."""
+    if type_ is None:
+        return set()
+    names = {TypeName(t) for t in (type_ if isinstance(type_, list) else [type_])}
+    if TypeName.NUMBER in names:
+        names.add(TypeName.INTEGER)
+    return names
 
 
 @dataclass
 class StringFormat:
     length_type: LengthType
     lengths: Iterable[int] | range | None = None
-    return_type: StrT = str
 
     def validate_constraints(self, min_length: int, max_length: int | None) -> bool:
         assert min_length >= 0
@@ -179,10 +215,18 @@ class JsonVal(ObjectProxy):
 
     def __init__(self, val: JsonT):
         super().__init__(val)
-        self._self_hash = hash(json.dumps(val))
+        self._self_key = _json_value_key(val)
 
     def __hash__(self) -> int:
-        return self._self_hash
+        return hash(self._self_key)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, JsonVal):
+            return self._self_key == other._self_key
+        return self._self_key == _json_value_key(other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
 
 
 EnumVal = TypeVar("EnumVal", bound=JsonT)
@@ -258,12 +302,14 @@ def _resolve_equal_or_error(left: L, right: JsonT) -> L:
 
 
 def _resolve_multiple_of(left: Number, right: Number) -> Number:
-    if left % right == 0:
+    """Return the least common multiple: a multiple of both is a multiple of it."""
+    a, b = Fraction(str(left)), Fraction(str(right))
+    lcm = Fraction(math.lcm(a.numerator, b.numerator), math.gcd(a.denominator, b.denominator))
+    if lcm == a:
         return left
-    elif right % left == 0:
+    if lcm == b:
         return right
-    else:
-        raise UnsatisfiableConstraintsError
+    return int(lcm) if lcm.denominator == 1 else float(lcm)
 
 
 def _resolve_properties(left: dict[str, SchemaT], right: dict[str, SchemaT]) -> dict[str, SchemaT]:
@@ -314,8 +360,93 @@ def _resolve_dependent_schemas(
     return merged
 
 
+def _dependent_closure(keys: Iterable[str], dependent_required: dict[str, list[str]]) -> set[str]:
+    """Return *keys* plus everything ``dependentRequired`` makes them require, transitively."""
+    closure = set(keys)
+    pending = list(closure)
+    while pending:
+        for dep in dependent_required.get(pending.pop(), []):
+            if dep not in closure:
+                closure.add(dep)
+                pending.append(dep)
+    return closure
+
+
+def _normalize_json_numbers(value: JsonT) -> JsonT:
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, list):
+        return [_normalize_json_numbers(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _normalize_json_numbers(v) for k, v in value.items()}
+    return value
+
+
+_NUMERIC_NEGATIONS: Final = {
+    "minimum": "exclusiveMaximum",
+    "maximum": "exclusiveMinimum",
+    "exclusiveMinimum": "maximum",
+    "exclusiveMaximum": "minimum",
+}
+
+
+def _negation_alternatives(schema: SchemaT, typed: bool = True) -> list[SchemaT] | None:
+    """
+    Return schemas whose values each violate one keyword of *schema*.
+
+    A value fails *schema* when it fails any one of its keywords (De Morgan),
+    so there is one alternative per keyword.  With *typed*, each alternative
+    names the type its keyword applies to.  Returns ``None`` when a keyword
+    other than ``type`` can't be negated this way.
+    """
+    alternatives: list[SchemaT] = []
+    for key, val in schema.items():
+        if key == "type":
+            continue
+        if key in _NUMERIC_NEGATIONS:
+            alternative: SchemaT = {_NUMERIC_NEGATIONS[key]: val}
+            type_ = "number"
+        elif key == "minLength":
+            if val == 0:
+                continue  # every string satisfies it
+            alternative, type_ = {"maxLength": val - 1}, "string"
+        elif key == "maxLength":
+            alternative, type_ = {"minLength": val + 1}, "string"
+        else:
+            return None
+        if typed:
+            alternative["type"] = type_
+        alternatives.append(alternative)
+    return alternatives
+
+
+def _resolve_json_pointer(document: JsonT, pointer: str) -> JsonT | None:
+    """
+    Resolve a URI-fragment JSON Pointer (RFC 6901) such as ``/$defs/a~1b``.
+
+    Returns ``None`` when a step is missing.
+    """
+    target = document
+    for part in pointer.split("/")[1:] if pointer else []:
+        part = unquote(part).replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and part in target:
+            target = target[part]
+        elif isinstance(target, list) and part.isdigit() and int(part) < len(target):
+            target = target[int(part)]
+        else:
+            return None
+    return target
+
+
 def _json_value_key(value: JsonT) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    """
+    Return a canonical string for *value*: equal keys mean equal JSON values.
+
+    This is JSON Schema's equality (as used by ``uniqueItems``, ``enum`` and
+    ``const``): object key order doesn't matter, ``1`` equals ``1.0``, and
+    ``true`` is not ``1``.
+    """
+    return json.dumps(_normalize_json_numbers(value), sort_keys=True, separators=(",", ":"))
 
 
 def _schema_keyword_candidates(schema: SchemaT) -> list[JsonT] | None:
@@ -365,6 +496,8 @@ def _merge_const_and_enum_keywords(left: SchemaT, right: SchemaT, merged: Schema
 
 
 def _merge_schemas(left: SchemaT, right: SchemaT) -> SchemaT:
+    left = _normalize_draft04_exclusive_bounds(left)
+    right = _normalize_draft04_exclusive_bounds(right)
     left_type = left.get("type")
     right_type = right.get("type")
     handled_attrs: set[str] = set()
@@ -409,8 +542,6 @@ def _merge_schemas(left: SchemaT, right: SchemaT) -> SchemaT:
 _numeric_attr_merge_funcs = {
     "minimum": max,
     "maximum": min,
-    "exclusiveMin": operator.or_,
-    "exclusiveMax": operator.or_,
     "exclusiveMinimum": max,
     "exclusiveMaximum": min,
     "multipleOf": _resolve_multiple_of,
@@ -474,42 +605,81 @@ def compound_schema(schemas: Iterable[SchemaT]) -> SchemaT:
     return reduce(_merge_schemas, schemas)
 
 
-def kwargs_from_schema_factory(method):
-    arg_names = inspect.getfullargspec(method).args
-    snake_case = r"_([a-z])"
+_NUMERIC_KEYWORDS: Final = {
+    "minimum": "minimum",
+    "maximum": "maximum",
+    "exclusiveMinimum": "exclusive_minimum",
+    "exclusiveMaximum": "exclusive_maximum",
+    "multipleOf": "multiple_of",
+}
 
-    def to_camel_case(match: re.Match) -> str:
-        return f"{match.groups()[0].upper()}"
+#: The JSON Schema keywords each basic type reads, mapped to the keyword
+#: argument of its ``jsonschema_<type>`` method.  Keywords not listed here
+#: are not passed to the generator.
+SCHEMA_KEYWORD_ARGS: Final[dict[TypeName, dict[str, str]]] = {
+    TypeName.STRING: {
+        "minLength": "min_length",
+        "maxLength": "max_length",
+        "pattern": "pattern",
+        "format": "format_",
+        "contentEncoding": "content_encoding",
+        "contentMediaType": "content_media_type",
+    },
+    TypeName.NUMBER: _NUMERIC_KEYWORDS,
+    TypeName.INTEGER: _NUMERIC_KEYWORDS,
+    TypeName.BOOLEAN: {},
+    TypeName.NULL: {},
+    TypeName.ARRAY: {
+        "items": "items",
+        "prefixItems": "prefix_items",
+        "additionalItems": "additional_items",
+        "unevaluatedItems": "unevaluated_items",
+        "contains": "contains",
+        "minContains": "min_contains",
+        "maxContains": "max_contains",
+        "minItems": "min_items",
+        "maxItems": "max_items",
+        "uniqueItems": "unique_items",
+    },
+    TypeName.OBJECT: {
+        "properties": "properties",
+        "patternProperties": "pattern_properties",
+        "propertyNames": "property_names",
+        "required": "required",
+        "additionalProperties": "additional_properties",
+        "unevaluatedProperties": "unevaluated_properties",
+        "minProperties": "min_properties",
+        "maxProperties": "max_properties",
+        "dependentRequired": "dependent_required",
+        "dependentSchemas": "dependent_schemas",
+    },
+}
 
-    getters = {
-        arg: operator.itemgetter(re.sub(snake_case, to_camel_case, arg).rstrip("_"))
-        for arg in arg_names
-        if arg != "self"
-    }
 
-    def kwargs_from_schema(schema: SchemaT) -> dict[str, JsonT]:
-        kwargs = {}
-        for arg, getter in getters.items():
-            with contextlib.suppress(KeyError):
-                kwargs[arg] = getter(schema)
-        return kwargs
+def _normalize_draft04_exclusive_bounds(schema: SchemaT) -> SchemaT:
+    """
+    Rewrite draft-04 boolean ``exclusiveMinimum``/``exclusiveMaximum`` to the numeric form.
 
-    return kwargs_from_schema
-
-
-class JSONSchemaProviderMetaclass(type):
-    def __new__(cls, name, bases, attrs):
-        cls = type.__new__(cls, name, bases, attrs)
-        # attach pre-generated kwargs-from-schema getters to the
-        # `jsonschema_string` etc methods used by
-        # `_jsonschema_basic_type_from_schema`
-        for type_ in BASIC_TYPES:
-            method = getattr(cls, cls.BASE_METHOD_MAP[type_])
-            method.kwargs_from_schema = kwargs_from_schema_factory(method)
-        return cls
+    Draft-04 writes ``{"minimum": 10, "exclusiveMinimum": true}``; draft-06+
+    writes ``{"exclusiveMinimum": 10}``.  ``false`` means the bound is
+    inclusive, so the keyword is dropped.  Returns *schema* unchanged when
+    neither keyword is a boolean.
+    """
+    pairs = (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum"))
+    if not any(isinstance(schema.get(excl), bool) for excl, _ in pairs):
+        return schema
+    schema = dict(schema)
+    for excl, bound in pairs:
+        flag = schema.get(excl)
+        if not isinstance(flag, bool):
+            continue
+        del schema[excl]
+        if flag and bound in schema:
+            schema[excl] = schema.pop(bound)
+    return schema
 
 
-class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
+class JSONSchemaProvider(BaseProvider):
     STRING_FORMATS = {
         # defined in OpenAPI spec:
         # ----------
@@ -528,13 +698,11 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         ),
         "byte": StringFormat(
             length_type=LengthType.VARIABLE_RANGE,
-            return_type=str,
             # returned length is a multiple of 4 (default maxLength is 255)
             lengths=range(0, 256, 4),
         ),
         "binary": StringFormat(
             length_type=LengthType.VARIABLE_SINGULAR,
-            return_type=str,
         ),
         # mentioned in OpenAPI spec as examples:
         # ----------
@@ -659,7 +827,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         chunk_count = encoded_length // 4
         min_raw_length = max(1, (chunk_count * 3) - 2)
         max_raw_length = chunk_count * 3
-        raw_length = self._safe_random_int(min_raw_length, max_raw_length + 1)
+        raw_length = self._safe_random_int(min_raw_length, max_raw_length)
         return b64encode(self.generator.binary(length=raw_length)).decode("ascii")
 
     def _encode_base32(self, min_length: int, max_length: int) -> str:
@@ -678,7 +846,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         chunk_count = encoded_length // 8
         min_raw_length = max(1, chunk_count * 5 - 4)
         max_raw_length = chunk_count * 5
-        raw_length = self._safe_random_int(min_raw_length, max_raw_length + 1)
+        raw_length = self._safe_random_int(min_raw_length, max_raw_length)
         return b32encode(self.generator.binary(length=raw_length)).decode("ascii")
 
     def _encode_base16(self, min_length: int, max_length: int) -> str:
@@ -699,7 +867,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
 
     def _encode_7bit(self, min_length: int, max_length: int) -> str:
         """Generate a 7bit string (RFC 2045 §2.7)."""
-        n = self._safe_random_int(min_length, max_length + 1)
+        n = self._safe_random_int(min_length, max_length)
         if n == 0:
             return ""
         octets = list(range(0x20, 0x7F))  # 0x20–0x7E inclusive
@@ -713,7 +881,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
 
         Allows octets >127, no NUL, no bare CR/LF.
         """
-        n = self._safe_random_int(min_length, max_length + 1)
+        n = self._safe_random_int(min_length, max_length)
         if n == 0:
             return ""
         octets = [*range(0x20, 0x7F), *range(0x80, 0x100)]
@@ -723,7 +891,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
 
     def _encode_binary(self, min_length: int, max_length: int) -> str:
         """Generate a binary string representation (RFC 2045 §2.9)."""
-        n = self._safe_random_int(min_length, max_length + 1)
+        n = self._safe_random_int(min_length, max_length)
         return self.generator.binary(length=n).decode("latin1")
 
     # Printable ASCII chars safe for QP input: 0x21–0x7E excluding '=' (0x3D)
@@ -906,8 +1074,8 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
 
         Length-aware: include/omit components to hit target length.
         Min ``P0D`` (3 chars). Normal generation uses realistic calendar
-        values (max 20 chars). Fallback inflates component values up to
-        4 digits for longer targets (max 32 chars).
+        values (max 20 chars). Otherwise the fallback builds a duration of an
+        exact length, with up to 4 digits per component (max 32 chars).
         """
         # All possible components with their (suffix, max_value) pairs
         date_components = [
@@ -945,26 +1113,55 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
             if min_length <= len(result) <= max_length:
                 return result
 
-        # Fallback: include all components, inflating value ranges until
-        # min_length is reached (RFC 3339 allows 1*DIGIT per component)
-        if min_length > 3:
-            max_multiplier = 1
-            for _ in range(5):
-                parts = []
-                for suffix, max_val in date_components:
-                    hi = max(max_val, 10) * max_multiplier
-                    parts.append(f"{self.generator.random_int(1, hi)}{suffix}")
-                time_parts = []
-                for suffix, max_val in time_components:
-                    hi = max(max_val, 10) * max_multiplier
-                    time_parts.append(f"{self.generator.random_int(1, hi)}{suffix}")
-                result = "P" + "".join(parts) + "T" + "".join(time_parts)
-                if len(result) >= min_length:
-                    return result[:max_length] if len(result) > max_length else result
-                max_multiplier *= 10
-            return result[:max_length] if len(result) > max_length else result
-        # Minimal
-        return "PT0S"[:max_length]
+        # Fallback: build a duration of an exact length, giving each
+        # component 1-4 digits (RFC 3339 allows 1*DIGIT per component).
+        target = self.generator.random_int(max(min_length, 3), min(max_length, 32))
+        return self._duration_of_length(target, date_components, time_components)
+
+    def _duration_of_length(
+        self,
+        length: int,
+        date_components: list[tuple[str, int]],
+        time_components: list[tuple[str, int]],
+    ) -> str:
+        """Build a duration string of exactly *length* chars (3 to 32)."""
+        max_digits = 4
+
+        def overhead(n_date: int, n_time: int) -> int:
+            # "P", one designator per component, and "T" before time parts
+            return 1 + n_date + n_time + (1 if n_time else 0)
+
+        shapes = [
+            (n_date, n_time)
+            for n_date in range(len(date_components) + 1)
+            for n_time in range(len(time_components) + 1)
+            if n_date + n_time > 0
+            and n_date + n_time
+            <= length - overhead(n_date, n_time)
+            <= (n_date + n_time) * max_digits
+        ]
+        if not shapes:
+            raise UnsatisfiableConstraintsError(f"No duration has length {length}")
+        n_date, n_time = self.generator.random_element(shapes)
+        n_parts = n_date + n_time
+
+        # Every component gets one digit, then spread the rest (max 4 each).
+        digits = [1] * n_parts
+        for _ in range(length - overhead(n_date, n_time) - n_parts):
+            i = self.generator.random_element([i for i, d in enumerate(digits) if d < max_digits])
+            digits[i] += 1
+        numbers = [
+            str(self.generator.random_int(0 if d == 1 else 10 ** (d - 1), 10**d - 1))
+            for d in digits
+        ]
+
+        date_picked = sorted(self.generator.random_sample(range(len(date_components)), n_date))
+        time_picked = sorted(self.generator.random_sample(range(len(time_components)), n_time))
+        date_part = "".join(numbers[j] + date_components[i][0] for j, i in enumerate(date_picked))
+        time_part = "".join(
+            numbers[n_date + j] + time_components[i][0] for j, i in enumerate(time_picked)
+        )
+        return f"P{date_part}T{time_part}" if n_time else f"P{date_part}"
 
     def _format_uri_reference(self, min_length: int = 0, max_length: int = 2083) -> str:
         """URI-reference: either a URI or a relative-reference."""
@@ -1069,8 +1266,8 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
             pattern: "The regular expression syntax used is from JavaScript
                 (more specifically, ECMA 262). Without ^...$, pattern works as
                 a partial match, that is, matches any string that contains the
-                specified regular expression."
-                ...but obviously we just use python built-in regex
+                specified regular expression." The pattern is translated to
+                JS semantics (see ``js_regex``) before generating.
             format_: OpenAPI mandates some specific formats, others are allowed
                 without having a formal meaning in the spec. We will attempt to
                 match the format to a faker method (since many of them coincide
@@ -1166,50 +1363,32 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         if pattern is not None:
             # (returns early)
             # NOTE: `format` is ignored if `pattern` is given
-            # Validate as JS regex (raises NotJavascriptRegex for incompatible patterns)
-            js_regex.compile(pattern)
-
-            # JSON Schema `pattern` uses partial match (re.search), so for
-            # patterns without an end anchor we can pad short results with
-            # random characters to meet minLength.
-            has_end_anchor = bool(
-                re.search(r"(?<!\\)\$\Z", pattern) or re.search(r"(?<!\\)\\[Zz]\Z", pattern)
+            # Parse as a JS regex (raises NotJavascriptRegex for incompatible
+            # patterns); the translated tree and compiled pattern have ECMA-262
+            # semantics for \d, \w, \s and $.
+            parsed = js_regex.parse(pattern)
+            compiled = js_regex.compile(pattern)
+            # Open-ended repeats need to reach minLength on their own when the
+            # pattern is anchored.
+            regex_gen = RegexStringGenerator(
+                self.generator.random, repeat_extra=max(10, min_length)
             )
-            can_pad = not has_end_anchor and min_length > 0
-
-            # Use from_regex strategy with .example() for varied output;
-            # hypothesis.find() shrinks to minimal examples which is not
-            # suitable for data generation (always produces same value).
-            regex_st = st.from_regex(re.compile(pattern))
-            if min_length > 0:
-                regex_st = regex_st.filter(lambda s: len(s) >= min_length)
-            if max_length is not None:
-                regex_st = regex_st.filter(lambda s: len(s) <= max_length)
-            compiled = re.compile(pattern)
             for _ in range(self.context.max_search):
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
-                        example = regex_st.example()
-                except Exception:  # noqa: BLE001 — Hypothesis .example() can raise many internal errors
-                    break
-                if is_valid(example):
+                example = regex_gen.generate(parsed)
+                if max_length is not None and len(example) > max_length:
+                    continue
+                if len(example) < min_length:
+                    # JSON Schema `pattern` is a search, so an unanchored
+                    # pattern still matches with characters around the match.
+                    high = max_length if max_length is not None else min_length
+                    target = self.generator.random_int(min_length, high)
+                    split = self.generator.random_int(0, target - len(example))
+                    pad = self.generator.pystr(
+                        min_chars=target - len(example), max_chars=target - len(example)
+                    )
+                    example = pad[:split] + example + pad[split:]
+                if compiled.search(example):
                     return example
-                # If too short and pattern allows padding, extend
-                if can_pad and len(example) < min_length:
-                    padding_needed = min_length - len(example)
-                    if max_length is not None:
-                        pad_max = max_length - len(example)
-                    else:
-                        pad_max = padding_needed
-                    if pad_max >= padding_needed:
-                        padding = self.generator.pystr(
-                            min_chars=padding_needed,
-                            max_chars=pad_max,
-                        )
-                        padded = example + padding
-                        if compiled.search(padded) and is_valid(padded):
-                            return padded
             raise UnsatisfiableConstraintsError(
                 f"Unable to generate any random value that matches "
                 f"pattern: /{pattern}/ and minLength: {min_length}, "
@@ -1297,37 +1476,21 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
 
         return self.generator.random.uniform(min_value, max_value)
 
-    def _safe_random_int(self, min_value: int | None, max_value: int | None):
+    def _safe_random_int(self, min_value: int | None, max_value: int | None) -> int:
         """
-        Safe random int generation (mirrors faker's private helper).
+        Random int in ``[min_value, max_value]``, both inclusive; either may be ``None``.
 
-        Exists in faker/providers/python/__init__.py
-        but it's not available in our provider because it's named as private.
-
-        Also: https://github.com/joke2k/faker/issues/1152  (fixed here)
+        A missing bound is put a random distance from the other one.
         """
-        if None not in (min_value, max_value) and min_value == max_value:
-            return min_value
-
-        for _ in range(100):
-            a_min = min_value
-            a_max = max_value
-
-            if a_min is None and a_max is None:
-                a, b = self.random_int(), self.random_int()
-                a_min = min(a, b)
-                a_max = max(a, b)
-            elif a_min is None:
-                a_min = a_max - self.random_int()
-            elif a_max is None:
-                a_max = a_min + self.random_int()
-
-            if a_min != a_max:
-                return self.random_int(a_min, a_max - 1)
-
-        # fallback: if we couldn't get a range after 100 attempts,
-        # return min_value or max_value or 0
-        return min_value if min_value is not None else (max_value if max_value is not None else 0)
+        if min_value is None and max_value is None:
+            a, b = self.random_int(), self.random_int()
+            min_value, max_value = min(a, b), max(a, b)
+        elif min_value is None:
+            assert max_value is not None
+            min_value = max_value - self.random_int()
+        elif max_value is None:
+            max_value = min_value + self.random_int()
+        return self.random_int(min_value, max_value)
 
     # ── Finite-domain detection for uniqueItems ──────────────────────
 
@@ -1423,6 +1586,16 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                     if accept_item(dup_item):
                         duplicates.append(dup_item)
             items.extend(duplicates)
+            # duplicates the contains budget turned away leave a gap: fill it
+            for _ in range(max(count - len(items), 0) * retry_factor):
+                if len(items) >= count:
+                    break
+                try:
+                    item = generate_item()
+                except UnsatisfiableConstraintsError:
+                    break
+                if accept_item(item):
+                    items.append(item)
 
         return items
 
@@ -1506,24 +1679,20 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         set.  Returns ``None`` when the schema is unbounded or the range is
         empty / unsatisfiable.
         """
-        raw_lo = schema.get("minimum")
-        raw_hi = schema.get("maximum")
-        excl_lo = schema.get("exclusiveMinimum")
-        excl_hi = schema.get("exclusiveMaximum")
-
-        if excl_lo is not None:
-            eff_lo = excl_lo + 1
-        elif raw_lo is not None:
-            eff_lo = raw_lo
-        else:
-            return None  # unbounded below
-
-        if excl_hi is not None:
-            eff_hi = excl_hi - 1
-        elif raw_hi is not None:
-            eff_hi = raw_hi
-        else:
-            return None  # unbounded above
+        lows = []
+        if schema.get("minimum") is not None:
+            lows.append(math.ceil(schema["minimum"]))
+        if schema.get("exclusiveMinimum") is not None:
+            lows.append(math.floor(schema["exclusiveMinimum"]) + 1)
+        highs = []
+        if schema.get("maximum") is not None:
+            highs.append(math.floor(schema["maximum"]))
+        if schema.get("exclusiveMaximum") is not None:
+            highs.append(math.ceil(schema["exclusiveMaximum"]) - 1)
+        if not lows or not highs:
+            return None  # unbounded
+        # the tighter of an inclusive and an exclusive bound wins
+        eff_lo, eff_hi = max(lows), min(highs)
 
         if eff_hi < eff_lo:
             return None  # empty / unsatisfiable
@@ -1563,6 +1732,25 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         if count > self._FINITE_DOMAIN_MAX:
             return None
         return [lo + i * step for i in range(int(count))]
+
+    def _sample_unique_integers(
+        self, schema: SchemaT, count: int, existing: list[JsonT]
+    ) -> list[int] | None:
+        """
+        Sample *count* unique integers for *schema*, avoiding *existing* values.
+
+        A fast path for ``uniqueItems`` over a bounded integer schema.
+        Returns ``None`` when it does not apply (not an integer schema,
+        nullable, a missing bound, or too few values left), so the caller
+        falls back to generating items one by one.
+        """
+        if schema.get("type") != "integer" or schema.get("nullable", False):
+            return None
+        bounds = self._decode_integer_bounds(schema)
+        if bounds is None:
+            return None
+        used = {JsonVal(v) for v in existing}
+        return self._sample_unique_from_integer_range(*bounds, count, used)
 
     def _sample_unique_from_integer_range(
         self,
@@ -1669,13 +1857,15 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         else:
             raise TypeError(mode)
 
-        # TODO:
-        # https://json-schema.org/draft-07/json-schema-validation.html#rfc.section.6.2.1
-        # multiple_of must be > 0
+        # The spec requires multipleOf > 0
+        # (https://json-schema.org/draft-07/json-schema-validation.html#rfc.section.6.2.1).
+        # 0 is rejected below; a negative value has the same multiples as its
+        # absolute value and is accepted as such (the tests rely on this).
 
-        # Draft-06+ numeric exclusiveMinimum/exclusiveMaximum
-        # These take precedence over the draft-04 boolean form.
-        # When both forms are present, use the stricter (tighter) bound.
+        # Numeric exclusiveMinimum/exclusiveMaximum (draft-06+).  Schemas in the
+        # draft-04 boolean form are normalised to this form before they get here;
+        # the `exclusive_min`/`exclusive_max` flags are for direct callers.
+        # When both an inclusive and an exclusive bound are given, use the tighter one.
         if exclusive_minimum is not None and (minimum is None or exclusive_minimum >= minimum):
             minimum = exclusive_minimum
             exclusive_min = True
@@ -1929,27 +2119,27 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         type-conflict checks (``_merge_schemas`` propagates the type
         from the typed side).
         """
-        schema_map = {
-            k: list(v) for k, v in itertools.groupby(sorted(schemas, key=type_getter), type_getter)
-        }
+        schemas = list(schemas)
         # Untyped schemas are compatible with any type — don’t count as a conflict
-        schema_map.pop(_NO_TYPE, None)
-        if len(schema_map) > 1:
-            raise UnsatisfiableConstraintsError(
-                f"Cannot satisfy allOf multiple types: {set(schema_map.keys())}"
-            )
+        typed = [_type_names(member["type"]) for member in schemas if "type" in member]
+        if typed:
+            allowed = set.intersection(*typed)
+            if not allowed:
+                raise UnsatisfiableConstraintsError(
+                    "Cannot satisfy allOf multiple types: "
+                    f"{[member['type'] for member in schemas if 'type' in member]}"
+                )
+            # every member allows this type, so narrow them all to it
+            chosen = self.generator.random_element(sorted(allowed))
+            schemas = [
+                {**member, "type": chosen.value} if "type" in member else member
+                for member in schemas
+            ]
         schema = compound_schema(schemas)
         return self._from_schema(schema)
 
     def _random_type_method(self) -> tuple[TypeName, Callable]:
-        types = BASIC_TYPES if self.context._depth < self.context.max_depth else FLAT_TYPES
-        type_ = self.generator.random_element(types)
-        generator = getattr(self, self.BASE_METHOD_MAP[type_])
-        if type_ in NESTED_TYPES:
-            # TODO: I think in some cases we're double descending here
-            # (i.e. the caller of `_random_type_method` already descended)
-            generator = self.descend_into(generator)
-        return type_, generator
+        return self._random_type_method_excluding(set())
 
     def jsonschema_any(self) -> JsonT:
         """We should generate a random element of any type. No restrictions."""
@@ -1957,29 +2147,30 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         return generator()
 
     def _random_type_method_excluding(
-        self, exclude_type: TypeName | None
+        self, exclude_types: set[TypeName]
     ) -> tuple[TypeName, Callable]:
         """
-        Pick a random type and its generator, excluding *exclude_type*.
+        Pick a random type and its generator, excluding *exclude_types*.
 
         In JSON Schema ``integer`` is a subtype of ``number``, so excluding
-        ``number`` also excludes ``integer`` (an integer would still validate
-        against ``{"type": "number"}``).
+        either excludes both: an integer validates against
+        ``{"type": "number"}``, and a whole-number float against
+        ``{"type": "integer"}``.
         """
         types = BASIC_TYPES if self.context._depth < self.context.max_depth else FLAT_TYPES
-        if exclude_type is not None:
-            exclude = {exclude_type}
-            # integer is a subtype of number in JSON Schema:
-            # an integer validates against {type: "number"}, and a
-            # whole-number float validates against {type: "integer"}.
-            if exclude_type in (TypeName.NUMBER, TypeName.INTEGER):
-                exclude.update({TypeName.NUMBER, TypeName.INTEGER})
-            types = types - exclude
+        exclude = set(exclude_types)
+        if exclude & {TypeName.NUMBER, TypeName.INTEGER}:
+            exclude.update({TypeName.NUMBER, TypeName.INTEGER})
+        types = types - exclude
         if not types:
-            raise NoExampleFoundError(f"No alternative types available (excluding {exclude_type}).")
+            raise NoExampleFoundError(
+                f"No alternative types available (excluding {exclude_types})."
+            )
         type_ = self.generator.random_element(types)
         generator = getattr(self, self.BASE_METHOD_MAP[type_])
         if type_ in NESTED_TYPES:
+            # TODO: I think in some cases we're double descending here
+            # (i.e. the caller of `_random_type_method` already descended)
             generator = self.descend_into(generator)
         return type_, generator
 
@@ -2015,8 +2206,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                 return False
             return True
 
-        not_type_str = schema.get("type") if isinstance(schema, dict) else None
-        not_type = TypeName(not_type_str) if not_type_str is not None else None
+        not_types = _type_names(schema.get("type") if isinstance(schema, dict) else None)
 
         # If schema has a type, bias strongly toward a different type.
         # ~85% of the time pick a different type (guaranteed success).
@@ -2024,7 +2214,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         _SAME_TYPE_CHANCE = 15  # percent
         _QUICK_TRIES = 20
 
-        if not_type is not None:
+        if not_types:
             try_same_type = self.generator.random_int(1, 100) <= _SAME_TYPE_CHANCE
         else:
             # No type in schema — can't bias, just generate and reject
@@ -2032,8 +2222,8 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
 
         if try_same_type:
             type_, generator = self._random_type_method()
-            same_type = not_type is not None and (
-                type_ == not_type or {not_type, type_} <= {TypeName.NUMBER, TypeName.INTEGER}
+            same_type = type_ in not_types or (
+                type_ is TypeName.NUMBER and TypeName.INTEGER in not_types
             )
             if same_type:
                 # Quick search: try a small number of attempts
@@ -2042,31 +2232,23 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                     if not is_valid(example):
                         return example
                 # Quick search failed — fall back to a different type
-            elif not_type is None:
+            elif not not_types:
                 # Untyped schema — must validate the generated value
                 for _ in range(_QUICK_TRIES):
                     example = generator()
                     if not is_valid(example):
                         return example
-                # Random generation failed; try targeted inversion for
-                # numeric keyword schemas (e.g. {"minimum": 0})
-                if isinstance(schema, dict):
-                    inverted = self._invert_numeric_not_schema(schema)
-                    if inverted is not None:
-                        try:
-                            result = self._from_schema(inverted)
-                            if not is_valid(result):
-                                return result
-                        except (UnsatisfiableConstraintsError, NoExampleFoundError):
-                            pass
-                    inverted_str = self._invert_string_not_schema(schema)
-                    if inverted_str is not None:
-                        try:
-                            result = self._from_schema(inverted_str)
-                            if not is_valid(result):
-                                return result
-                        except (UnsatisfiableConstraintsError, NoExampleFoundError):
-                            pass
+                # Random generation failed; try violating one keyword at a
+                # time (e.g. {"minimum": 0} -> {"type": "number", "exclusiveMaximum": 0})
+                alternatives = _negation_alternatives(schema) or []
+                self.generator.random.shuffle(alternatives)
+                for alternative in alternatives:
+                    try:
+                        result = self._from_schema(alternative)
+                    except (UnsatisfiableConstraintsError, NoExampleFoundError):
+                        continue
+                    if not is_valid(result):
+                        return result
                 raise NoExampleFoundError(
                     f"Could not generate a value not matching untyped schema {schema!r}"
                 )
@@ -2075,48 +2257,8 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                 return generator()
 
         # Pick a type that's different from the NOT schema's type
-        type_, generator = self._random_type_method_excluding(not_type)
+        type_, generator = self._random_type_method_excluding(not_types)
         return generator()
-
-    @staticmethod
-    def _invert_numeric_not_schema(schema: SchemaT) -> SchemaT | None:
-        """
-        Build a numeric schema whose values violate the given constraints.
-
-        Returns ``None`` if the schema has no invertible numeric keywords.
-        """
-        _NUMERIC_KW = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"}
-        if not (set(schema.keys()) & _NUMERIC_KW):
-            return None
-        inverted: SchemaT = {"type": "number"}
-        if "minimum" in schema:
-            inverted["exclusiveMaximum"] = schema["minimum"]
-        if "maximum" in schema:
-            inverted["exclusiveMinimum"] = schema["maximum"]
-        if "exclusiveMinimum" in schema:
-            inverted["maximum"] = schema["exclusiveMinimum"]
-        if "exclusiveMaximum" in schema:
-            inverted["minimum"] = schema["exclusiveMaximum"]
-        return inverted
-
-    @staticmethod
-    def _invert_string_not_schema(schema: SchemaT) -> SchemaT | None:
-        """
-        Build a string schema whose values violate the given constraints.
-
-        Returns ``None`` if the schema has no invertible string keywords.
-        """
-        _STRING_KW = {"minLength", "maxLength", "pattern"}
-        if not (set(schema.keys()) & _STRING_KW):
-            return None
-        inverted: SchemaT = {"type": "string"}
-        if "minLength" in schema and schema["minLength"] > 0:
-            inverted["maxLength"] = schema["minLength"] - 1
-        elif "maxLength" in schema:
-            inverted["minLength"] = schema["maxLength"] + 1
-        else:
-            return None
-        return inverted
 
     def _get_collection_max(self, min_: int):
         if min_ > self.context.default_collection_max:
@@ -2282,32 +2424,10 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                 available = [v for v in contains_domain if JsonVal(v) not in used]
                 take = min(n_contains_target, len(available))
                 contains_items = self.generator.random_sample(available, length=take)
-            elif (
-                unique_items
-                and contains is not None
-                and contains.get("type") == "integer"
-                and not contains.get("nullable", False)
+            elif unique_items and (
+                sampled := self._sample_unique_integers(contains, n_contains_target, generated)
             ):
-                # Large bounded integer contains schema: partial Fisher-Yates
-                bounds = self._decode_integer_bounds(contains)
-                sampled: list[int] | None = None
-                if bounds is not None:
-                    used = {JsonVal(v) for v in generated}
-                    sampled = self._sample_unique_from_integer_range(
-                        *bounds, n_contains_target, used
-                    )
-                if sampled is not None:
-                    contains_items = sampled
-                else:
-                    # Fisher-Yates unavailable (unbounded or domain too small);
-                    # fall back to retry-based generation.
-                    for _ in range(n_contains_target * 3):
-                        item = self.descend_into(self._from_schema)(contains)
-                        if unique_items and (item in generated or item in contains_items):
-                            continue
-                        contains_items.append(item)
-                        if len(contains_items) >= n_contains_target:
-                            break
+                contains_items = sampled
             else:
                 for _ in range(n_contains_target * 3):  # retries for uniqueItems
                     item = self.descend_into(self._from_schema)(contains)
@@ -2379,21 +2499,26 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                     remaining = self.generator.random_sample(available, length=take)
             elif (
                 unique_items
-                and remaining_schema.get("type") == "integer"
-                and not remaining_schema.get("nullable", False)
+                and _contains_budget is None
+                and (
+                    sampled := self._sample_unique_integers(
+                        remaining_schema, remaining_count, generated + contains_items
+                    )
+                )
             ):
-                # Large bounded integer range: partial Fisher-Yates — O(count)
-                # time/space without materialising the full domain list.
-                bounds = self._decode_integer_bounds(remaining_schema)
-                if bounds is not None:
-                    used = {JsonVal(v) for v in generated + contains_items}
-                    sampled = self._sample_unique_from_integer_range(*bounds, remaining_count, used)
-                    remaining = sampled if sampled is not None else []
-                else:
-                    remaining = []
+                remaining = sampled
             else:
 
                 def _gen_from_schema():
+                    if (
+                        contains is not None
+                        and _contains_budget is not None
+                        and _contains_budget <= 0
+                    ):
+                        # maxContains used up: only items that miss contains fit
+                        return self.descend_into(self._from_schema)(
+                            {"allOf": [remaining_schema], "not": contains}
+                        )
                     return self.descend_into(self._from_schema)(remaining_schema)
 
                 remaining = self._generate_remaining_items(
@@ -2427,7 +2552,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         # Combine: shuffle non-prefix items together so contains items
         # are distributed throughout the array rather than clustered
         non_prefix = contains_items + remaining
-        shuffle(non_prefix)
+        self.generator.random.shuffle(non_prefix)
         generated.extend(non_prefix)
 
         # Handle unevaluatedItems: apply to positions not covered by
@@ -2442,6 +2567,10 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                 for i in range(evaluated_up_to, len(generated)):
                     generated[i] = self.descend_into(self._from_schema)(unevaluated_items)
 
+        if len(generated) < min_items:
+            raise UnsatisfiableConstraintsError(
+                f"Could only generate {len(generated)} of minItems: {min_items} array items."
+            )
         return generated
 
     def jsonschema_object(
@@ -2466,6 +2595,99 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
 
         TODO: readOnly / writeOnly
         """
+        kwargs = {
+            "properties": properties,
+            "pattern_properties": pattern_properties,
+            "property_names": property_names,
+            "required": required,
+            "additional_properties": additional_properties,
+            "unevaluated_properties": unevaluated_properties,
+            "min_properties": min_properties,
+            "max_properties": max_properties,
+            "dependent_required": dependent_required,
+            "dependent_schemas": dependent_schemas,
+        }
+        last_error: _ObjectRetryError | None = None
+        for _ in range(self._OBJECT_ATTEMPTS):
+            try:
+                return self._jsonschema_object_once(**kwargs)
+            except _ObjectRetryError as e:
+                last_error = e
+        raise UnsatisfiableConstraintsError(str(last_error)) from last_error
+
+    #: Attempts at an object before giving up on its property-count bounds.
+    _OBJECT_ATTEMPTS: Final = 20
+
+    def _choose_optional_keys(
+        self,
+        base: set[str],
+        candidates: list[str],
+        target: int,
+        minimum: int,
+        maximum: int,
+        dependent_required: dict[str, list[str]],
+    ) -> frozenset[str]:
+        """
+        Pick optional keys, with everything ``dependentRequired`` brings, up to *target* keys.
+
+        *base* is the required keys' closure. Keys are picked one at a time, at
+        random among those whose closure, added to the keys chosen so far, stays
+        within *maximum* and still leaves a way to reach the target. So a
+        trigger whose dependents can't fit is never picked. If the target can't
+        be reached exactly, aim for *minimum* instead; if that can't be reached
+        either, pick nothing and leave the error to the final checks.
+
+        Returns the chosen keys, *base* included.
+        """
+        budget = self.context.max_search
+        dead_ends: set[tuple[frozenset[str], int]] = set()
+
+        def grow(keys: frozenset[str], key: str) -> frozenset[str]:
+            return frozenset(_dependent_closure(keys | {key}, dependent_required))
+
+        def can_reach(keys: frozenset[str], low: int) -> bool:
+            nonlocal budget
+            if len(keys) > maximum:
+                return False
+            if len(keys) >= low:
+                return True
+            if (keys, low) in dead_ends:
+                return False
+            if budget <= 0:
+                # out of lookahead: let the final checks and retries decide
+                return True
+            budget -= 1
+            if any(can_reach(grow(keys, k), low) for k in candidates if k not in keys):
+                return True
+            dead_ends.add((keys, low))
+            return False
+
+        chosen = frozenset(base)
+        low = target if can_reach(chosen, target) else minimum
+        if not can_reach(chosen, low):
+            return chosen
+        while len(chosen) < low:
+            options = [grown for k in candidates if k not in chosen for grown in [grow(chosen, k)]]
+            options = [grown for grown in options if can_reach(grown, low)]
+            if not options:
+                break
+            chosen = options[self.generator.random_int(0, len(options) - 1)]
+        return chosen
+
+    def _jsonschema_object_once(
+        self,
+        properties: dict[str, SchemaT] | None = None,
+        pattern_properties: dict[str, SchemaT] | None = None,
+        property_names: SchemaT | None = None,
+        required: list[str] | None = None,
+        additional_properties: bool | SchemaT = True,
+        unevaluated_properties: bool | SchemaT | None = None,
+        min_properties: int = 0,
+        max_properties: int | None = None,
+        dependent_required: dict[str, list[str]] | None = None,
+        dependent_schemas: dict[str, SchemaT] | None = None,
+    ) -> dict[str, JsonT]:
+        """One attempt at :meth:`jsonschema_object`."""
         if min_properties < 0:
             raise ValueError("minProperties must be >= 0")
         if max_properties is not None and min_properties > max_properties:
@@ -2501,7 +2723,14 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                     f"properties and additionalProperties is false."
                 )
 
-        og_max_properties = max_properties
+        if max_properties is not None and dependent_required:
+            required_closure = _dependent_closure(required or [], dependent_required)
+            if len(required_closure) > max_properties:
+                raise UnsatisfiableConstraintsError(
+                    f"Cannot satisfy maxProperties: {max_properties} when required "
+                    f"properties and their dependentRequired make {len(required_closure)}."
+                )
+        requested_max_properties = max_properties
         properties = properties or {}
         pattern_properties = pattern_properties or {}
         required_set = set(required or [])
@@ -2546,16 +2775,29 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         if len(generated) <= max_properties:
             min_needed = max(0, min_properties - len(generated))
             _max_gen = min(len(properties), max_properties) - len(generated)
-            if _max_gen > min_needed:
+            if _max_gen >= min_needed:
                 _count = self.generator.random_int(min_needed, _max_gen)
-                non_required_attrs = properties.keys() - required_set
-                if non_required_attrs:
+                # properties order, not set order, so a seed gives the same object
+                # whatever the hash seed
+                non_required_attrs = [k for k in properties if k not in required_set]
+                if non_required_attrs and dependent_required:
+                    chosen = self._choose_optional_keys(
+                        base=_dependent_closure(generated, dependent_required),
+                        candidates=non_required_attrs,
+                        target=len(generated) + _count,
+                        minimum=min_properties,
+                        maximum=max_properties,
+                        dependent_required=dependent_required,
+                    )
+                    to_generate = [k for k in properties if k in chosen and k not in generated]
+                    to_generate += sorted(chosen - properties.keys() - generated.keys())
+                    generate_values(to_generate, tolerant=True)
+                elif non_required_attrs:
                     sampled_non_required = self.generator.random_sample(
-                        tuple(non_required_attrs),
+                        non_required_attrs,
                         length=_count,
                     )
                     generate_values(sampled_non_required, tolerant=True)
-                    min_needed = max(0, min_needed - len(sampled_non_required))
 
         # generate patternProperties entries
         if pattern_properties and len(generated) < max_properties:
@@ -2605,7 +2847,7 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         ):
             _remaining = max_properties - len(generated)
             _count = self.generator.random_int(min(min_needed, _remaining), _remaining)
-            if og_max_properties is None:
+            if requested_max_properties is None:
                 # lots of additional_properties just feels weird
                 _surplus = _count - min_needed
                 _surplus = _surplus // 3 if _surplus > 3 else _surplus
@@ -2635,15 +2877,33 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                 if isinstance(additional_properties, dict):
                     additional_evaluated_keys.add(name)
 
-        # enforce dependentRequired: if a trigger key is present,
-        # all its dependent keys must also be present
+        # enforce dependentRequired: if a trigger key is present, all its
+        # dependent keys must also be present (and theirs, transitively).  An
+        # optional trigger whose dependents don't fit under maxProperties is
+        # dropped instead.
         if dependent_required:
-            for trigger, deps in dependent_required.items():
-                if trigger in generated:
-                    for dep in deps:
-                        if dep not in generated:
-                            schema = _schema_for_key(dep)
-                            generated[dep] = self.descend_into(self._from_schema)(schema)
+            keep = _dependent_closure(required_set, dependent_required)
+            for _ in range(self.context.max_search):
+                changed = False
+                for trigger, deps in dependent_required.items():
+                    if trigger not in generated:
+                        continue
+                    missing = [dep for dep in deps if dep not in generated]
+                    if not missing:
+                        continue
+                    changed = True
+                    too_many = (
+                        requested_max_properties is not None
+                        and len(generated) + len(missing) > requested_max_properties
+                    )
+                    if too_many and trigger not in keep:
+                        del generated[trigger]
+                        continue
+                    for dep in missing:
+                        schema = _schema_for_key(dep)
+                        generated[dep] = self.descend_into(self._from_schema)(schema)
+                if not changed:
+                    break
 
         # enforce dependentSchemas: if a trigger key is present,
         # merge the dependent schema constraints into the result
@@ -2689,9 +2949,14 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
                     generated[k] = self.descend_into(self._from_schema)(unevaluated_properties)
 
         if len(generated) < min_properties:
-            raise UnsatisfiableConstraintsError(
+            raise _ObjectRetryError(
                 "Could not generate enough object properties to satisfy "
                 f"minProperties: {min_properties}."
+            )
+        if requested_max_properties is not None and len(generated) > requested_max_properties:
+            raise _ObjectRetryError(
+                "Could not generate few enough object properties to satisfy "
+                f"maxProperties: {requested_max_properties}."
             )
 
         return generated
@@ -2699,7 +2964,8 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
     @nullable_or_enum
     def _jsonschema_basic_type_from_schema(self, schema: SchemaT, type_: TypeName) -> JsonT:
         method = getattr(self, self.BASE_METHOD_MAP[type_])
-        return method(**method.kwargs_from_schema(schema))
+        keyword_args = SCHEMA_KEYWORD_ARGS[type_]
+        return method(**{arg: schema[kw] for kw, arg in keyword_args.items() if kw in schema})
 
     @nullable_or_enum
     def _jsonschema_compound_type_from_schema(self, schema: SchemaT, type_: TypeName) -> JsonT:
@@ -2753,6 +3019,8 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         if "if" in schema:
             return self._generate_if_then_else(schema)
 
+        schema = _normalize_draft04_exclusive_bounds(schema)
+
         # Pre-process draft-04 through 2019-09 tuple-form items.
         # When "items" is a list of schemas it acts like "prefixItems" in
         # draft 2020-12.  Normalise to prefixItems so the array generator
@@ -2783,6 +3051,12 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
             if dep_schemas:
                 schema["dependentSchemas"] = dep_schemas
 
+        applicators = [key for key in _APPLICATOR_KEYWORDS if key in schema]
+        if applicators and (
+            len(applicators) > 1 or set(schema) - set(applicators) - _ANNOTATION_KEYWORDS
+        ):
+            return self._generate_with_applicators(schema, applicators)
+
         # Handle enum without type (intercepted here because nullable_or_enum
         # decorator only fires on type-dispatched methods)
         if "enum" in schema and "type" not in schema:
@@ -2809,45 +3083,43 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
             type_ = TypeName(type_val)
             return self._jsonschema_basic_type_from_schema(schema, type_)
 
-    _NEGATABLE_NUMERIC_KEYS = {
-        "minimum",
-        "maximum",
-        "exclusiveMinimum",
-        "exclusiveMaximum",
-    }
-    _NEGATABLE_STRING_KEYS = {"minLength", "maxLength"}
-
-    @staticmethod
-    def _negate_if_constraints(if_schema: SchemaT) -> SchemaT:
+    def _generate_with_applicators(self, schema: SchemaT, applicators: list[str]) -> JsonT:
         """
-        Invert simple keyword constraints from an ``if`` schema.
+        Generate for a schema with ``allOf``/``anyOf``/``oneOf``/``not`` beside other keywords.
 
-        Returns a schema whose constraints are the logical negation of
-        the if-schema's keyword constraints.  Only handles flat numeric
-        and string-length keywords; complex or nested schemas return
-        an empty dict (best-effort).
+        Merge the other keywords with ``allOf``, one branch of each of
+        ``anyOf``/``oneOf`` and, where possible, the negation of one of the
+        ``not`` schema's keywords; generate from that, and keep a value only
+        if it validates against the whole schema (which is how ``not`` and
+        ``oneOf``'s "exactly one" are enforced).
         """
-        negated: SchemaT = {}
-        for key, val in if_schema.items():
-            if key == "type":
+        base = {key: val for key, val in schema.items() if key not in applicators}
+        last_error: Exception | None = None
+        for _ in range(self.context.max_search):
+            try:
+                candidate_schema = base
+                if "allOf" in schema:
+                    candidate_schema = compound_schema([candidate_schema, *schema["allOf"]])
+                for key in ("anyOf", "oneOf"):
+                    if key in schema:
+                        branch = self.generator.random_element(schema[key])
+                        candidate_schema = _merge_schemas(candidate_schema, branch)
+                if isinstance(schema.get("not"), dict):
+                    # aim at a value that violates one of the not-schema's keywords
+                    negations = _negation_alternatives(schema["not"], typed=False)
+                    if negations:
+                        with contextlib.suppress(UnsatisfiableConstraintsError):
+                            negation = self.generator.random_element(negations)
+                            candidate_schema = _merge_schemas(candidate_schema, negation)
+                value = self._from_schema(candidate_schema)
+            except (NoExampleFoundError, UnsatisfiableConstraintsError) as error:
+                last_error = error
                 continue
-            elif key == "minimum":
-                negated["exclusiveMaximum"] = val
-            elif key == "maximum":
-                negated["exclusiveMinimum"] = val
-            elif key == "exclusiveMinimum":
-                negated["maximum"] = val
-            elif key == "exclusiveMaximum":
-                negated["minimum"] = val
-            elif key == "minLength":
-                if val > 0:
-                    negated["maxLength"] = val - 1
-            elif key == "maxLength":
-                negated["minLength"] = val + 1
-            else:
-                # Can't negate complex keywords — skip
-                return {}
-        return negated
+            if self._schema_accepts_value(value, schema):
+                return value
+        if isinstance(last_error, UnsatisfiableConstraintsError):
+            raise last_error
+        raise NoExampleFoundError(f"Could not generate a value matching schema {schema!r}")
 
     @staticmethod
     def _schema_accepts_value(value: JsonT, schema: SchemaT) -> bool:
@@ -2887,7 +3159,9 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
             branches = [s for s in [if_schema, then_schema] if s]
         else:
             # Merge negated if-condition + else-branch
-            negated_if = self._negate_if_constraints(if_schema) if if_schema else {}
+            # not (A and B) is (not A) or (not B): violate one if-keyword
+            alternatives = _negation_alternatives(if_schema, typed=False) if if_schema else None
+            negated_if = self.generator.random_element(alternatives) if alternatives else {}
             branches = [s for s in [negated_if, else_schema] if s]
 
         if not branches:
@@ -2954,11 +3228,10 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
 
     def _resolve_ref(self, schema: SchemaT) -> SchemaT:
         """
-        Resolve a ``$ref`` against the root schema's ``$defs``/``definitions``.
+        Resolve a local ``$ref`` (a JSON Pointer into the root schema).
 
-        If the reference is a JSON pointer of the form ``#/$defs/<name>`` or
-        ``#/definitions/<name>``, look into the root schema stored on
-        ``Context``.  Any keys in *schema* alongside ``$ref`` are merged into
+        The pointer (e.g. ``#/$defs/<name>``) is resolved against the root
+        schema stored on ``Context``.  Any keys in *schema* alongside ``$ref`` are merged into
         the resolved schema (per draft 2019-09+, keywords may appear next to
         ``$ref``).
 
@@ -2985,15 +3258,9 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
             )
 
         resolved = None
-        if ref.startswith("#/"):
-            # walk the JSON pointer
-            pointer = ref[2:].split("/")
-            target = root
-            for part in pointer:
-                target = target.get(part) if isinstance(target, dict) else None
-                if target is None:
-                    break
-            if target is not None and isinstance(target, dict):
+        if ref == "#" or ref.startswith("#/"):
+            target = _resolve_json_pointer(root, ref[1:])
+            if isinstance(target, dict):
                 resolved = target
 
         if resolved is None:

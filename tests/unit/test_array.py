@@ -320,6 +320,57 @@ class TestArrayUniqueItemsEdgeCases:
             assert all(x % 5 == 0 for x in result)
             validate(result, schema)
 
+    @pytest.mark.parametrize(
+        "items",
+        [
+            {"type": "integer"},
+            {"type": "integer", "minimum": 0},
+            {"type": "integer", "maximum": 0},
+        ],
+        ids=["unbounded", "min-only", "max-only"],
+    )
+    def test_unique_integers_without_both_bounds_respect_min_items(
+        self, faker, repeats_for_slow, items
+    ):
+        """UniqueItems with a half- or un-bounded integer schema still meets minItems."""
+        schema = {"type": "array", "items": items, "uniqueItems": True, "minItems": 3}
+        for _ in range(repeats_for_slow):
+            result = faker.from_jsonschema(schema)
+            assert len(result) >= 3
+            validate(result, schema)
+
+    def test_unique_bounded_integers_respect_max_contains(self, faker, repeats_for_slow):
+        """Sampled unique integers must not push the contains count past maxContains."""
+        schema = {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 1000},
+            "contains": {"type": "integer", "minimum": 0, "maximum": 100},
+            "maxContains": 1,
+            "uniqueItems": True,
+            "minItems": 5,
+            "maxItems": 5,
+        }
+        for _ in range(repeats_for_slow):
+            result = faker.from_jsonschema(schema)
+            validate(result, schema)
+
+    @pytest.mark.parametrize(
+        "items",
+        [
+            {"type": "integer", "minimum": 1, "exclusiveMaximum": 3.5},
+            {"type": "integer", "exclusiveMinimum": 0.5, "maximum": 3},
+            {"type": "integer", "minimum": 1, "exclusiveMinimum": -10, "maximum": 3},
+            {"type": "integer", "exclusiveMinimum": 0, "maximum": 30, "exclusiveMaximum": 3.2},
+        ],
+    )
+    def test_unique_integer_domain_bounds(self, faker, repeats_for_slow, items):
+        """Fractional exclusive bounds and the tighter of two bounds give the domain {1, 2, 3}."""
+        schema = {"type": "array", "items": items, "uniqueItems": True, "minItems": 3}
+        for _ in range(repeats_for_slow):
+            result = faker.from_jsonschema(schema)
+            assert sorted(result) == [1, 2, 3]
+            validate(result, schema)
+
     def test_sample_unique_from_integer_range_direct(self, faker):
         """Unit test for _sample_unique_from_integer_range helper."""
         from faker_jsonschema.provider import JSONSchemaProvider, JsonVal
@@ -636,6 +687,21 @@ def test_contains_with_maxcontains(faker, repeats_for_slow):
         validate(result, schema)
 
 
+def test_max_contains_when_most_items_match_contains(faker, repeats_for_slow):
+    """Once maxContains is used up, fill the array with items that don't match contains."""
+    schema = {
+        "type": "array",
+        "items": {"type": "integer"},
+        "contains": {"type": "integer", "minimum": 100},
+        "minContains": 2,
+        "maxContains": 3,
+        "minItems": 4,
+        "maxItems": 6,
+    }
+    for _ in range(repeats_for_slow):
+        validate(faker.from_jsonschema(schema), schema)
+
+
 def test_contains_disjoint_from_items(faker, repeats_for_slow):
     """
     Contains schema is disjoint from items.
@@ -678,3 +744,48 @@ def test_contains_without_items(faker, repeats_for_slow):
         assert len(result) >= 5
         matching = sum(1 for x in result if isinstance(x, int) and 100 <= x <= 200)
         assert matching >= 3, f"Expected >= 3 matching ints, got {matching}: {result}"
+
+
+def test_array_max_items_is_reachable(faker, repeats_for_fast):
+    """``maxItems`` is inclusive, so arrays of exactly that length must appear."""
+    lengths = {
+        len(faker.jsonschema_array(items={"type": "integer"}, min_items=0, max_items=1))
+        for _ in range(repeats_for_fast)
+    }
+    assert lengths == {0, 1}
+
+
+def test_array_reproducible_under_faker_seed():
+    """Arrays (including the order of contains items) follow Faker's seed."""
+    from faker import Faker
+
+    from faker_jsonschema.provider import JSONSchemaProvider
+
+    schema = {
+        "type": "array",
+        "items": {"type": "integer", "minimum": 0, "maximum": 1000},
+        "contains": {"type": "integer", "minimum": 0, "maximum": 10},
+        "minItems": 5,
+        "maxItems": 8,
+    }
+
+    def generate(seed: int) -> list:
+        fake = Faker()
+        fake.add_provider(JSONSchemaProvider)
+        fake.seed_instance(seed)
+        return [fake.from_jsonschema(schema) for _ in range(5)]
+
+    assert generate(99) == generate(99)
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        {"type": "string", "pattern": "^a$", "minLength": 3},
+        {"$ref": "#/$defs/missing"},
+    ],
+)
+def test_array_unsatisfiable_items_with_min_items_raises(faker, items):
+    """When no item can be generated, minItems can't be met: raise, don't return []."""
+    with pytest.raises(UnsatisfiableConstraintsError):
+        faker.from_jsonschema({"type": "array", "items": items, "minItems": 2})

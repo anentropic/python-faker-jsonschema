@@ -12,7 +12,7 @@ import os
 import random
 
 from faker import Faker
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, assume, given, reject, settings
 from hypothesis import strategies as st
 from jsonschema import validate
 
@@ -21,6 +21,7 @@ from faker_jsonschema.provider import (
     LengthType,
     UnsatisfiableConstraintsError,
 )
+from tests.validation import assert_valid
 
 # ── Faker instance for PBT ───────────────────────────────────────────
 
@@ -214,8 +215,9 @@ def test_pbt_any_schema_round_trip(schema):
     try:
         result = _faker.from_jsonschema(schema, default_collection_max=10)
     except UnsatisfiableConstraintsError:
-        # Some generated schemas may be unsatisfiable — that's fine
-        return
+        # Some generated schemas are unsatisfiable; reject() keeps that
+        # visible (Hypothesis fails the test if it rejects too many).
+        reject()
     validate(result, schema)
 
 
@@ -239,10 +241,7 @@ def test_pbt_allof_integer(schema1, schema2):
         return  # unsatisfiable by construction
 
     allof_schema = {"allOf": [schema1, schema2]}
-    try:
-        result = _faker.from_jsonschema(allof_schema)
-    except UnsatisfiableConstraintsError:
-        return
+    result = _faker.from_jsonschema(allof_schema)
     validate(result, schema1)
     validate(result, schema2)
 
@@ -445,10 +444,7 @@ def _prefix_items_schemas():
     deadline=None,
 )
 def test_pbt_prefix_items_round_trip(schema):
-    try:
-        result = _faker.from_jsonschema(schema, default_collection_max=10)
-    except UnsatisfiableConstraintsError:
-        return
+    result = _faker.from_jsonschema(schema, default_collection_max=10)
     validate(result, schema)
 
 
@@ -472,10 +468,7 @@ def _ref_schemas():
     deadline=None,
 )
 def test_pbt_ref_round_trip(schema):
-    try:
-        result = _faker.from_jsonschema(schema)
-    except UnsatisfiableConstraintsError:
-        return
+    result = _faker.from_jsonschema(schema)
     validate(result, schema)
 
 
@@ -484,11 +477,7 @@ def test_pbt_ref_round_trip(schema):
 # Build a list of (format_name, min_valid, max_valid) for VARIABLE_RANGE formats
 _FORMAT_RANGES = []
 for _name, _fmt in JSONSchemaProvider.STRING_FORMATS.items():
-    if (
-        _fmt.length_type is LengthType.VARIABLE_RANGE
-        and isinstance(_fmt.lengths, range)
-        and _fmt.return_type is str  # exclude bytes-returning formats
-    ):
+    if _fmt.length_type is LengthType.VARIABLE_RANGE and isinstance(_fmt.lengths, range):
         _FORMAT_RANGES.append((_name, _fmt.lengths.start, _fmt.lengths.stop - 1))
 
 
@@ -530,11 +519,12 @@ def _string_format_schemas():
 )
 def test_pbt_string_format_length_round_trip(schema):
     """Format + length constraints: result validates and respects length."""
-    try:
-        result = _faker.from_jsonschema(schema)
-    except UnsatisfiableConstraintsError:
-        return
-    validate(result, schema)
+    if schema["format"] == "byte":
+        # base64 output length is a multiple of 4
+        low, high = schema.get("minLength", 0), schema.get("maxLength", 10**6)
+        assume(any(n % 4 == 0 for n in range(low, min(high, low + 4) + 1)))
+    result = _faker.from_jsonschema(schema)
+    assert_valid(result, schema)
     if "minLength" in schema:
         assert len(result) >= schema["minLength"]
     if "maxLength" in schema:
@@ -611,10 +601,7 @@ def test_pbt_pattern_length_round_trip(schema):
     """Unanchored pattern + length: result validates and respects length."""
     import re
 
-    try:
-        result = _faker.from_jsonschema(schema)
-    except UnsatisfiableConstraintsError:
-        return
+    result = _faker.from_jsonschema(schema)
     validate(result, schema)
     assert len(result) >= schema["minLength"]
     if "maxLength" in schema:

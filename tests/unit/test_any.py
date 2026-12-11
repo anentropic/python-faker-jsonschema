@@ -1,9 +1,17 @@
 """Tests for jsonschema_any() and empty-schema dispatch."""
 
+import json
+
 import pytest
 from jsonschema import validate
 
 from faker_jsonschema.provider import UnsatisfiableConstraintsError
+
+
+def assert_json_value(value) -> None:
+    """Any JSON value satisfies an accept-everything schema; check it is one."""
+    assert json.loads(json.dumps(value)) == value
+
 
 # ── Direct calls ─────────────────────────────────────────────────────
 
@@ -48,18 +56,14 @@ def test_from_schema_empty_schema(faker, repeats_for_fast):
     """from_schema({}) should dispatch to jsonschema_any."""
     schema = {}
     for _ in range(repeats_for_fast):
-        result = faker.from_jsonschema(schema)
-        # empty schema validates anything
-        validate(result, schema)
+        assert_json_value(faker.from_jsonschema(schema))
 
 
 def test_from_schema_no_type_key(faker, repeats_for_fast):
     """Schema without 'type' and without compound keys → any."""
     schema = {"description": "anything goes"}
     for _ in range(repeats_for_fast):
-        result = faker.from_jsonschema(schema)
-        # should produce something and not crash
-        assert result is not None or result is None  # always passes; main test is no crash
+        assert_json_value(faker.from_jsonschema(schema))
 
 
 # ── Type as array (draft-06+) ────────────────────────────────────────
@@ -114,10 +118,8 @@ def test_type_array_with_constraints(faker, repeats_for_fast):
 
 def test_boolean_schema_true(faker, repeats_for_fast):
     """Schema True → accepts anything (like empty schema)."""
-    schema = True
     for _ in range(repeats_for_fast):
-        result = faker.from_jsonschema(schema)
-        validate(result, schema)
+        assert_json_value(faker.from_jsonschema(True))
 
 
 def test_boolean_schema_false(faker):
@@ -128,7 +130,5 @@ def test_boolean_schema_false(faker):
 
 def test_empty_schema_as_true(faker, repeats_for_fast):
     """Empty dict schema {} behaves like True."""
-    schema = {}
     for _ in range(repeats_for_fast):
-        result = faker.from_jsonschema(schema)
-        validate(result, schema)
+        assert_json_value(faker.from_jsonschema({}))

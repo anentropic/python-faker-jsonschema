@@ -1,7 +1,7 @@
 import itertools
 
 import pytest
-from jsonschema import validate
+from jsonschema import Draft4Validator, validate
 
 from faker_jsonschema.provider import UnsatisfiableConstraintsError
 
@@ -146,20 +146,44 @@ def test_from_schema_integer_multiple_of(faker, repeats_for_fast):
         validate(result, schema)
 
 
-def test_from_schema_integer_exclusive(faker, repeats_for_fast):
-    """from_schema round trip with exclusiveMinimum / exclusiveMaximum."""
+def test_from_schema_integer_exclusive_draft04(faker, repeats_for_fast):
+    """from_schema round trip with draft-04 boolean exclusiveMinimum / exclusiveMaximum."""
     schema = {
         "type": "integer",
         "minimum": 10,
         "maximum": 20,
-        "exclusiveMin": True,
-        "exclusiveMax": True,
+        "exclusiveMinimum": True,
+        "exclusiveMaximum": True,
     }
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, int)
-        assert result > 10
-        assert result < 20
+        Draft4Validator(schema).validate(result)
+
+
+def test_from_schema_integer_exclusive_draft04_false(faker, repeats_for_fast):
+    """Draft-04 ``exclusiveMinimum: false`` leaves ``minimum`` inclusive."""
+    schema = {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 10,
+        "exclusiveMinimum": False,
+        "exclusiveMaximum": False,
+    }
+    for _ in range(repeats_for_fast):
+        assert faker.from_jsonschema(schema) == 10
+
+
+def test_from_schema_ignores_made_up_exclusive_keywords(faker):
+    """``exclusiveMin`` / ``exclusiveMax`` are not JSON Schema keywords and must be ignored."""
+    schema = {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 10,
+        "exclusiveMin": True,
+        "exclusiveMax": True,
+    }
+    assert faker.from_jsonschema(schema) == 10
 
 
 # ── Draft-06+ exclusiveMinimum / exclusiveMaximum ────────────────────
@@ -340,3 +364,9 @@ class TestMultipleOfEdgeCasesInteger:
         """MultipleOf that can't be satisfied raises UnsatisfiableConstraintsError."""
         with pytest.raises(UnsatisfiableConstraintsError):
             faker.jsonschema_integer(minimum=1, maximum=4, multiple_of=5)
+
+
+def test_integer_maximum_is_reachable(faker, repeats_for_fast):
+    """``maximum`` is inclusive, so it must be generated sometimes."""
+    results = {faker.jsonschema_integer(minimum=0, maximum=1) for _ in range(repeats_for_fast)}
+    assert results == {0, 1}

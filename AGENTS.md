@@ -7,7 +7,7 @@ A Faker provider (`JSONSchemaProvider`) that generates fake data conforming to a
 ## Stack
 
 - Python ≥3.11, managed with **uv**
-- Faker, Hypothesis (strategies for regex-based string generation), jsonschema (validation)
+- Faker, jsonschema (validation); Hypothesis for the property-based tests (dev only)
 - Tests: pytest. Lint: ruff. Types: basedpyright. Task runner: just. Pre-commit: **prek** (`prek run --all-files`).
 
 ## Commands
@@ -24,8 +24,9 @@ Always run `just lint` and `uv run pytest` before committing.
 
 ## Architecture
 
-- `faker_jsonschema/provider.py` — Single-file provider. `from_jsonschema(schema)` is the public entry point; it dispatches to `jsonschema_<type>()` methods via `_from_schema()`. A metaclass auto-generates `kwargs_from_schema` mappers (camelCase schema keys → snake_case args). Compound types (`allOf`/`anyOf`/`oneOf`) merge schemas via `TYPE_ATTR_MERGE_RESOLVERS` then recurse.
+- `faker_jsonschema/provider.py` — Single-file provider. `from_jsonschema(schema)` is the public entry point; it dispatches to `jsonschema_<type>()` methods via `_from_schema()`. `SCHEMA_KEYWORD_ARGS` lists the schema keywords each type reads and the method argument each maps to. Compound types (`allOf`/`anyOf`/`oneOf`) merge schemas via `TYPE_ATTR_MERGE_RESOLVERS` then recurse.
 - `js_regex/` — Vendored JS-regex-to-Python-regex adapter.
+- `faker_jsonschema/_regex.py` — Builds random strings from a `js_regex.parse()` tree (used for `pattern`).
 - `faker_jsonschema/utils.py` — Small utilities (currently just `IntInf`).
 
 ### Key conventions in provider.py

@@ -42,6 +42,7 @@ def test_oneof_multiple_object_schemas(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "kind" in result
 
@@ -238,9 +239,8 @@ def test_if_then_else_basic(faker):
     }
     for _ in range(50):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, int)
-        # The result should satisfy at least one branch
-        # (we can't deterministically predict which branch was chosen)
 
 
 def test_if_then_only(faker, repeats_for_fast):
@@ -252,6 +252,7 @@ def test_if_then_only(faker, repeats_for_fast):
     }
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, str)
 
 
@@ -264,6 +265,7 @@ def test_if_else_only(faker, repeats_for_fast):
     }
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, int)
 
 
@@ -305,6 +307,28 @@ class TestIfThenElseEdgeCases:
                 saw_else = True
                 assert result["type"] != "business"
         assert saw_then, "then-branch was never observed"
+        assert saw_else, "else-branch was never observed"
+
+    def test_else_branch_reached_when_if_has_two_keywords(self, faker, repeats_for_slow):
+        """
+        Negating ``if`` with several keywords must give a satisfiable else branch.
+
+        not (0 <= x <= 10) is x < 0 OR x > 10, not x < 0 AND x > 10.
+        """
+        schema = {
+            "type": "integer",
+            "minimum": -100,
+            "maximum": 100,
+            "if": {"minimum": 0, "maximum": 10},
+            "then": {"const": 5},
+            "else": {"multipleOf": 7},
+        }
+        saw_else = False
+        for _ in range(repeats_for_slow * 3):
+            result = faker.from_jsonschema(schema)
+            validate(result, schema)
+            if not 0 <= result <= 10:
+                saw_else = True
         assert saw_else, "else-branch was never observed"
 
     def test_if_then_else_integer_constraints(self, faker, repeats_for_fast):
@@ -352,6 +376,7 @@ class TestIfThenElseEdgeCases:
         }
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            validate(result, schema)
             assert isinstance(result, str)
             assert len(result) <= 10, (
                 f"maxLength=10 was clobbered by branch merge: got len={len(result)}"
@@ -383,6 +408,7 @@ class TestIfThenElseEdgeCases:
         saw_then = False
         for _ in range(repeats_for_slow):
             result = faker.from_jsonschema(schema)
+            validate(result, schema)
             assert isinstance(result, dict)
             assert "name" in result
             assert "age" in result, f"'age' property was lost during if/then merge: {result}"
@@ -411,6 +437,7 @@ class TestIfThenElseEdgeCases:
         }
         for _ in range(repeats_for_slow):
             result = faker.from_jsonschema(schema)
+            validate(result, schema)
             assert isinstance(result, dict)
             assert "status" in result
             assert "value" in result
@@ -564,6 +591,7 @@ def test_discriminated_union(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "type" in result
         if result["type"] == "dog":
@@ -601,7 +629,50 @@ def test_allof_with_dependent_schemas(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "payment_type" in result
         # dependentSchemas should force amount when payment_type is present
         assert "amount" in result
+
+
+# ── list-valued type in compound members ─────────────────────────────
+
+
+def test_anyof_member_with_type_list(faker, repeats_for_slow):
+    """An anyOf member may list several types."""
+    schema = {"anyOf": [{"type": ["string", "null"]}, {"type": "integer"}]}
+    for _ in range(repeats_for_slow):
+        validate(faker.from_jsonschema(schema), schema)
+
+
+def test_allof_member_with_type_list(faker, repeats_for_slow):
+    """An allOf narrows a type list to the types every member allows."""
+    schema = {"allOf": [{"type": ["string", "null"]}, {"type": "string", "minLength": 3}]}
+    for _ in range(repeats_for_slow):
+        result = faker.from_jsonschema(schema)
+        assert isinstance(result, str)
+        validate(result, schema)
+
+
+# ── applicators next to ``type`` ─────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "integer", "minimum": 0, "maximum": 5, "not": {"const": 3}},
+        {"type": "integer", "minimum": 0, "maximum": 100, "anyOf": [{"maximum": 5}]},
+        {"type": "integer", "minimum": 0, "maximum": 100, "oneOf": [{"maximum": 5}]},
+        {"type": "integer", "allOf": [{"minimum": 10}, {"maximum": 12}]},
+        {
+            "anyOf": [{"type": "integer", "minimum": -5, "maximum": 5}],
+            "not": {"type": "integer", "minimum": 0},
+        },
+    ],
+    ids=["not", "anyOf", "oneOf", "allOf", "anyOf-and-not"],
+)
+def test_applicators_beside_other_keywords_are_applied(faker, repeats_for_fast, schema):
+    """``not``/``anyOf``/``oneOf``/``allOf`` next to ``type`` or each other all apply."""
+    for _ in range(repeats_for_fast):
+        validate(faker.from_jsonschema(schema), schema)

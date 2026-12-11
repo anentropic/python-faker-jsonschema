@@ -101,3 +101,17 @@ The generated value must not conform to the given schema.
 **Strategy:** when the `not` schema declares a `type`, the generator preferentially picks a *different* type — since a value of a different type is guaranteed to fail validation against the `not` schema, this succeeds without any retry. With small probability it attempts same-type generation (for variety when the `not` schema has narrow constraints like `{"type": "integer", "minimum": 0, "maximum": 10}`), falling back to a different type after a few quick attempts.
 
 **Limitations:** `{"not": {}}` and `{"not": true}` forbid all values and raise `UnsatisfiableConstraintsError`. Typeless `not` schemas (e.g. `{"not": {"minimum": 5}}`) use rejection sampling since any type might match.
+
+---
+
+## Applicators next to other keywords
+
+`allOf`, `anyOf`, `oneOf` and `not` also apply when they sit next to `type`, other constraints, or each other:
+
+```json
+{"type": "integer", "minimum": 0, "maximum": 100, "anyOf": [{"maximum": 5}], "not": {"const": 3}}
+```
+
+**Strategy:** the other keywords are merged with `allOf` and one randomly chosen branch of each `anyOf`/`oneOf`. A value is generated from that merge and kept only if it validates against the whole schema, which is how `not` and `oneOf`'s exactly-one rule are enforced.
+
+**Limitations:** this is bounded retry (`max_search`), so a `not` that rejects most of the generated values can exhaust the search budget and raise `NoExampleFoundError`.
