@@ -943,8 +943,8 @@ class JSONSchemaProvider(BaseProvider):
 
         Length-aware: include/omit components to hit target length.
         Min ``P0D`` (3 chars). Normal generation uses realistic calendar
-        values (max 20 chars). Fallback inflates component values up to
-        4 digits for longer targets (max 32 chars).
+        values (max 20 chars). Otherwise the fallback builds a duration of an
+        exact length, with up to 4 digits per component (max 32 chars).
         """
         # All possible components with their (suffix, max_value) pairs
         date_components = [
@@ -982,26 +982,55 @@ class JSONSchemaProvider(BaseProvider):
             if min_length <= len(result) <= max_length:
                 return result
 
-        # Fallback: include all components, inflating value ranges until
-        # min_length is reached (RFC 3339 allows 1*DIGIT per component)
-        if min_length > 3:
-            max_multiplier = 1
-            for _ in range(5):
-                parts = []
-                for suffix, max_val in date_components:
-                    hi = max(max_val, 10) * max_multiplier
-                    parts.append(f"{self.generator.random_int(1, hi)}{suffix}")
-                time_parts = []
-                for suffix, max_val in time_components:
-                    hi = max(max_val, 10) * max_multiplier
-                    time_parts.append(f"{self.generator.random_int(1, hi)}{suffix}")
-                result = "P" + "".join(parts) + "T" + "".join(time_parts)
-                if len(result) >= min_length:
-                    return result[:max_length] if len(result) > max_length else result
-                max_multiplier *= 10
-            return result[:max_length] if len(result) > max_length else result
-        # Minimal
-        return "PT0S"[:max_length]
+        # Fallback: build a duration of an exact length, giving each
+        # component 1-4 digits (RFC 3339 allows 1*DIGIT per component).
+        target = self.generator.random_int(max(min_length, 3), min(max_length, 32))
+        return self._duration_of_length(target, date_components, time_components)
+
+    def _duration_of_length(
+        self,
+        length: int,
+        date_components: list[tuple[str, int]],
+        time_components: list[tuple[str, int]],
+    ) -> str:
+        """Build a duration string of exactly *length* chars (3 to 32)."""
+        max_digits = 4
+
+        def overhead(n_date: int, n_time: int) -> int:
+            # "P", one designator per component, and "T" before time parts
+            return 1 + n_date + n_time + (1 if n_time else 0)
+
+        shapes = [
+            (n_date, n_time)
+            for n_date in range(len(date_components) + 1)
+            for n_time in range(len(time_components) + 1)
+            if n_date + n_time > 0
+            and n_date + n_time
+            <= length - overhead(n_date, n_time)
+            <= (n_date + n_time) * max_digits
+        ]
+        if not shapes:
+            raise UnsatisfiableConstraintsError(f"No duration has length {length}")
+        n_date, n_time = self.generator.random_element(shapes)
+        n_parts = n_date + n_time
+
+        # Every component gets one digit, then spread the rest (max 4 each).
+        digits = [1] * n_parts
+        for _ in range(length - overhead(n_date, n_time) - n_parts):
+            i = self.generator.random_element([i for i, d in enumerate(digits) if d < max_digits])
+            digits[i] += 1
+        numbers = [
+            str(self.generator.random_int(0 if d == 1 else 10 ** (d - 1), 10**d - 1))
+            for d in digits
+        ]
+
+        date_picked = sorted(self.generator.random_sample(range(len(date_components)), n_date))
+        time_picked = sorted(self.generator.random_sample(range(len(time_components)), n_time))
+        date_part = "".join(numbers[j] + date_components[i][0] for j, i in enumerate(date_picked))
+        time_part = "".join(
+            numbers[n_date + j] + time_components[i][0] for j, i in enumerate(time_picked)
+        )
+        return f"P{date_part}T{time_part}" if n_time else f"P{date_part}"
 
     def _format_uri_reference(self, min_length: int = 0, max_length: int = 2083) -> str:
         """URI-reference: either a URI or a relative-reference."""
