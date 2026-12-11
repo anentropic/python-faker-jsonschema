@@ -1635,24 +1635,20 @@ class JSONSchemaProvider(BaseProvider):
         set.  Returns ``None`` when the schema is unbounded or the range is
         empty / unsatisfiable.
         """
-        raw_lo = schema.get("minimum")
-        raw_hi = schema.get("maximum")
-        excl_lo = schema.get("exclusiveMinimum")
-        excl_hi = schema.get("exclusiveMaximum")
-
-        if excl_lo is not None:
-            eff_lo = excl_lo + 1
-        elif raw_lo is not None:
-            eff_lo = raw_lo
-        else:
-            return None  # unbounded below
-
-        if excl_hi is not None:
-            eff_hi = excl_hi - 1
-        elif raw_hi is not None:
-            eff_hi = raw_hi
-        else:
-            return None  # unbounded above
+        lows = []
+        if schema.get("minimum") is not None:
+            lows.append(math.ceil(schema["minimum"]))
+        if schema.get("exclusiveMinimum") is not None:
+            lows.append(math.floor(schema["exclusiveMinimum"]) + 1)
+        highs = []
+        if schema.get("maximum") is not None:
+            highs.append(math.floor(schema["maximum"]))
+        if schema.get("exclusiveMaximum") is not None:
+            highs.append(math.ceil(schema["exclusiveMaximum"]) - 1)
+        if not lows or not highs:
+            return None  # unbounded
+        # the tighter of an inclusive and an exclusive bound wins
+        eff_lo, eff_hi = max(lows), min(highs)
 
         if eff_hi < eff_lo:
             return None  # empty / unsatisfiable
