@@ -793,7 +793,7 @@ class JSONSchemaProvider(BaseProvider):
         chunk_count = encoded_length // 4
         min_raw_length = max(1, (chunk_count * 3) - 2)
         max_raw_length = chunk_count * 3
-        raw_length = self._safe_random_int(min_raw_length, max_raw_length + 1)
+        raw_length = self._safe_random_int(min_raw_length, max_raw_length)
         return b64encode(self.generator.binary(length=raw_length)).decode("ascii")
 
     def _encode_base32(self, min_length: int, max_length: int) -> str:
@@ -812,7 +812,7 @@ class JSONSchemaProvider(BaseProvider):
         chunk_count = encoded_length // 8
         min_raw_length = max(1, chunk_count * 5 - 4)
         max_raw_length = chunk_count * 5
-        raw_length = self._safe_random_int(min_raw_length, max_raw_length + 1)
+        raw_length = self._safe_random_int(min_raw_length, max_raw_length)
         return b32encode(self.generator.binary(length=raw_length)).decode("ascii")
 
     def _encode_base16(self, min_length: int, max_length: int) -> str:
@@ -833,7 +833,7 @@ class JSONSchemaProvider(BaseProvider):
 
     def _encode_7bit(self, min_length: int, max_length: int) -> str:
         """Generate a 7bit string (RFC 2045 §2.7)."""
-        n = self._safe_random_int(min_length, max_length + 1)
+        n = self._safe_random_int(min_length, max_length)
         if n == 0:
             return ""
         octets = list(range(0x20, 0x7F))  # 0x20–0x7E inclusive
@@ -847,7 +847,7 @@ class JSONSchemaProvider(BaseProvider):
 
         Allows octets >127, no NUL, no bare CR/LF.
         """
-        n = self._safe_random_int(min_length, max_length + 1)
+        n = self._safe_random_int(min_length, max_length)
         if n == 0:
             return ""
         octets = [*range(0x20, 0x7F), *range(0x80, 0x100)]
@@ -857,7 +857,7 @@ class JSONSchemaProvider(BaseProvider):
 
     def _encode_binary(self, min_length: int, max_length: int) -> str:
         """Generate a binary string representation (RFC 2045 §2.9)."""
-        n = self._safe_random_int(min_length, max_length + 1)
+        n = self._safe_random_int(min_length, max_length)
         return self.generator.binary(length=n).decode("latin1")
 
     # Printable ASCII chars safe for QP input: 0x21–0x7E excluding '=' (0x3D)
@@ -1442,37 +1442,21 @@ class JSONSchemaProvider(BaseProvider):
 
         return self.generator.random.uniform(min_value, max_value)
 
-    def _safe_random_int(self, min_value: int | None, max_value: int | None):
+    def _safe_random_int(self, min_value: int | None, max_value: int | None) -> int:
         """
-        Safe random int generation (mirrors faker's private helper).
+        Random int in ``[min_value, max_value]``, both inclusive; either may be ``None``.
 
-        Exists in faker/providers/python/__init__.py
-        but it's not available in our provider because it's named as private.
-
-        Also: https://github.com/joke2k/faker/issues/1152  (fixed here)
+        A missing bound is put a random distance from the other one.
         """
-        if None not in (min_value, max_value) and min_value == max_value:
-            return min_value
-
-        for _ in range(100):
-            a_min = min_value
-            a_max = max_value
-
-            if a_min is None and a_max is None:
-                a, b = self.random_int(), self.random_int()
-                a_min = min(a, b)
-                a_max = max(a, b)
-            elif a_min is None:
-                a_min = a_max - self.random_int()
-            elif a_max is None:
-                a_max = a_min + self.random_int()
-
-            if a_min != a_max:
-                return self.random_int(a_min, a_max - 1)
-
-        # fallback: if we couldn't get a range after 100 attempts,
-        # return min_value or max_value or 0
-        return min_value if min_value is not None else (max_value if max_value is not None else 0)
+        if min_value is None and max_value is None:
+            a, b = self.random_int(), self.random_int()
+            min_value, max_value = min(a, b), max(a, b)
+        elif min_value is None:
+            assert max_value is not None
+            min_value = max_value - self.random_int()
+        elif max_value is None:
+            max_value = min_value + self.random_int()
+        return self.random_int(min_value, max_value)
 
     # ── Finite-domain detection for uniqueItems ──────────────────────
 
