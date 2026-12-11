@@ -646,3 +646,26 @@ def test_allof_member_with_type_list(faker, repeats_for_slow):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, str)
         validate(result, schema)
+
+
+# ── applicators next to ``type`` ─────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "integer", "minimum": 0, "maximum": 5, "not": {"const": 3}},
+        {"type": "integer", "minimum": 0, "maximum": 100, "anyOf": [{"maximum": 5}]},
+        {"type": "integer", "minimum": 0, "maximum": 100, "oneOf": [{"maximum": 5}]},
+        {"type": "integer", "allOf": [{"minimum": 10}, {"maximum": 12}]},
+        {
+            "anyOf": [{"type": "integer", "minimum": -5, "maximum": 5}],
+            "not": {"type": "integer", "minimum": 0},
+        },
+    ],
+    ids=["not", "anyOf", "oneOf", "allOf", "anyOf-and-not"],
+)
+def test_applicators_beside_other_keywords_are_applied(faker, repeats_for_fast, schema):
+    """``not``/``anyOf``/``oneOf``/``allOf`` next to ``type`` or each other all apply."""
+    for _ in range(repeats_for_fast):
+        validate(faker.from_jsonschema(schema), schema)
