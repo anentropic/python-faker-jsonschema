@@ -14,7 +14,6 @@ from enum import Enum, StrEnum, auto
 from fractions import Fraction
 from functools import partial, reduce, wraps
 from numbers import Number
-from random import shuffle
 from typing import (
     Final,
     Optional,
@@ -2535,7 +2534,7 @@ class JSONSchemaProvider(BaseProvider):
         # Combine: shuffle non-prefix items together so contains items
         # are distributed throughout the array rather than clustered
         non_prefix = contains_items + remaining
-        shuffle(non_prefix)
+        self.generator.random.shuffle(non_prefix)
         generated.extend(non_prefix)
 
         # Handle unevaluatedItems: apply to positions not covered by
