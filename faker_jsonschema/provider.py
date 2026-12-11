@@ -10,6 +10,7 @@ from base64 import b16encode, b32encode, b64encode
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from enum import Enum, StrEnum, auto
 from functools import partial, reduce, wraps
 from numbers import Number
@@ -268,12 +269,14 @@ def _resolve_equal_or_error(left: L, right: JsonT) -> L:
 
 
 def _resolve_multiple_of(left: Number, right: Number) -> Number:
-    if left % right == 0:
+    """Return the least common multiple: a multiple of both is a multiple of it."""
+    a, b = Fraction(str(left)), Fraction(str(right))
+    lcm = Fraction(math.lcm(a.numerator, b.numerator), math.gcd(a.denominator, b.denominator))
+    if lcm == a:
         return left
-    elif right % left == 0:
+    if lcm == b:
         return right
-    else:
-        raise UnsatisfiableConstraintsError
+    return int(lcm) if lcm.denominator == 1 else float(lcm)
 
 
 def _resolve_properties(left: dict[str, SchemaT], right: dict[str, SchemaT]) -> dict[str, SchemaT]:
