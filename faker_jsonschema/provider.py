@@ -345,6 +345,44 @@ def _normalize_json_numbers(value: JsonT) -> JsonT:
     return value
 
 
+_NUMERIC_NEGATIONS: Final = {
+    "minimum": "exclusiveMaximum",
+    "maximum": "exclusiveMinimum",
+    "exclusiveMinimum": "maximum",
+    "exclusiveMaximum": "minimum",
+}
+
+
+def _negation_alternatives(schema: SchemaT, typed: bool = True) -> list[SchemaT] | None:
+    """
+    Return schemas whose values each violate one keyword of *schema*.
+
+    A value fails *schema* when it fails any one of its keywords (De Morgan),
+    so there is one alternative per keyword.  With *typed*, each alternative
+    names the type its keyword applies to.  Returns ``None`` when a keyword
+    other than ``type`` can't be negated this way.
+    """
+    alternatives: list[SchemaT] = []
+    for key, val in schema.items():
+        if key == "type":
+            continue
+        if key in _NUMERIC_NEGATIONS:
+            alternative: SchemaT = {_NUMERIC_NEGATIONS[key]: val}
+            type_ = "number"
+        elif key == "minLength":
+            if val == 0:
+                continue  # every string satisfies it
+            alternative, type_ = {"maxLength": val - 1}, "string"
+        elif key == "maxLength":
+            alternative, type_ = {"minLength": val + 1}, "string"
+        else:
+            return None
+        if typed:
+            alternative["type"] = type_
+        alternatives.append(alternative)
+    return alternatives
+
+
 def _json_value_key(value: JsonT) -> str:
     """
     Return a canonical string for *value*: equal keys mean equal JSON values.
@@ -2156,25 +2194,17 @@ class JSONSchemaProvider(BaseProvider):
                     example = generator()
                     if not is_valid(example):
                         return example
-                # Random generation failed; try targeted inversion for
-                # numeric keyword schemas (e.g. {"minimum": 0})
-                if isinstance(schema, dict):
-                    inverted = self._invert_numeric_not_schema(schema)
-                    if inverted is not None:
-                        try:
-                            result = self._from_schema(inverted)
-                            if not is_valid(result):
-                                return result
-                        except (UnsatisfiableConstraintsError, NoExampleFoundError):
-                            pass
-                    inverted_str = self._invert_string_not_schema(schema)
-                    if inverted_str is not None:
-                        try:
-                            result = self._from_schema(inverted_str)
-                            if not is_valid(result):
-                                return result
-                        except (UnsatisfiableConstraintsError, NoExampleFoundError):
-                            pass
+                # Random generation failed; try violating one keyword at a
+                # time (e.g. {"minimum": 0} -> {"type": "number", "exclusiveMaximum": 0})
+                alternatives = _negation_alternatives(schema) or []
+                self.generator.random.shuffle(alternatives)
+                for alternative in alternatives:
+                    try:
+                        result = self._from_schema(alternative)
+                    except (UnsatisfiableConstraintsError, NoExampleFoundError):
+                        continue
+                    if not is_valid(result):
+                        return result
                 raise NoExampleFoundError(
                     f"Could not generate a value not matching untyped schema {schema!r}"
                 )
@@ -2185,46 +2215,6 @@ class JSONSchemaProvider(BaseProvider):
         # Pick a type that's different from the NOT schema's type
         type_, generator = self._random_type_method_excluding(not_type)
         return generator()
-
-    @staticmethod
-    def _invert_numeric_not_schema(schema: SchemaT) -> SchemaT | None:
-        """
-        Build a numeric schema whose values violate the given constraints.
-
-        Returns ``None`` if the schema has no invertible numeric keywords.
-        """
-        _NUMERIC_KW = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"}
-        if not (set(schema.keys()) & _NUMERIC_KW):
-            return None
-        inverted: SchemaT = {"type": "number"}
-        if "minimum" in schema:
-            inverted["exclusiveMaximum"] = schema["minimum"]
-        if "maximum" in schema:
-            inverted["exclusiveMinimum"] = schema["maximum"]
-        if "exclusiveMinimum" in schema:
-            inverted["maximum"] = schema["exclusiveMinimum"]
-        if "exclusiveMaximum" in schema:
-            inverted["minimum"] = schema["exclusiveMaximum"]
-        return inverted
-
-    @staticmethod
-    def _invert_string_not_schema(schema: SchemaT) -> SchemaT | None:
-        """
-        Build a string schema whose values violate the given constraints.
-
-        Returns ``None`` if the schema has no invertible string keywords.
-        """
-        _STRING_KW = {"minLength", "maxLength", "pattern"}
-        if not (set(schema.keys()) & _STRING_KW):
-            return None
-        inverted: SchemaT = {"type": "string"}
-        if "minLength" in schema and schema["minLength"] > 0:
-            inverted["maxLength"] = schema["minLength"] - 1
-        elif "maxLength" in schema:
-            inverted["minLength"] = schema["maxLength"] + 1
-        else:
-            return None
-        return inverted
 
     def _get_collection_max(self, min_: int):
         if min_ > self.context.default_collection_max:
@@ -2961,46 +2951,6 @@ class JSONSchemaProvider(BaseProvider):
             type_ = TypeName(type_val)
             return self._jsonschema_basic_type_from_schema(schema, type_)
 
-    _NEGATABLE_NUMERIC_KEYS = {
-        "minimum",
-        "maximum",
-        "exclusiveMinimum",
-        "exclusiveMaximum",
-    }
-    _NEGATABLE_STRING_KEYS = {"minLength", "maxLength"}
-
-    @staticmethod
-    def _negate_if_constraints(if_schema: SchemaT) -> SchemaT:
-        """
-        Invert simple keyword constraints from an ``if`` schema.
-
-        Returns a schema whose constraints are the logical negation of
-        the if-schema's keyword constraints.  Only handles flat numeric
-        and string-length keywords; complex or nested schemas return
-        an empty dict (best-effort).
-        """
-        negated: SchemaT = {}
-        for key, val in if_schema.items():
-            if key == "type":
-                continue
-            elif key == "minimum":
-                negated["exclusiveMaximum"] = val
-            elif key == "maximum":
-                negated["exclusiveMinimum"] = val
-            elif key == "exclusiveMinimum":
-                negated["maximum"] = val
-            elif key == "exclusiveMaximum":
-                negated["minimum"] = val
-            elif key == "minLength":
-                if val > 0:
-                    negated["maxLength"] = val - 1
-            elif key == "maxLength":
-                negated["minLength"] = val + 1
-            else:
-                # Can't negate complex keywords — skip
-                return {}
-        return negated
-
     @staticmethod
     def _schema_accepts_value(value: JsonT, schema: SchemaT) -> bool:
         try:
@@ -3039,7 +2989,9 @@ class JSONSchemaProvider(BaseProvider):
             branches = [s for s in [if_schema, then_schema] if s]
         else:
             # Merge negated if-condition + else-branch
-            negated_if = self._negate_if_constraints(if_schema) if if_schema else {}
+            # not (A and B) is (not A) or (not B): violate one if-keyword
+            alternatives = _negation_alternatives(if_schema, typed=False) if if_schema else None
+            negated_if = self.generator.random_element(alternatives) if alternatives else {}
             branches = [s for s in [negated_if, else_schema] if s]
 
         if not branches:
