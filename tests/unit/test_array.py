@@ -738,3 +738,26 @@ def test_array_max_items_is_reachable(faker, repeats_for_fast):
         for _ in range(repeats_for_fast)
     }
     assert lengths == {0, 1}
+
+
+def test_array_reproducible_under_faker_seed():
+    """Arrays (including the order of contains items) follow Faker's seed."""
+    from faker import Faker
+
+    from faker_jsonschema.provider import JSONSchemaProvider
+
+    schema = {
+        "type": "array",
+        "items": {"type": "integer", "minimum": 0, "maximum": 1000},
+        "contains": {"type": "integer", "minimum": 0, "maximum": 10},
+        "minItems": 5,
+        "maxItems": 8,
+    }
+
+    def generate(seed: int) -> list:
+        fake = Faker()
+        fake.add_provider(JSONSchemaProvider)
+        fake.seed_instance(seed)
+        return [fake.from_jsonschema(schema) for _ in range(5)]
+
+    assert generate(99) == generate(99)
