@@ -130,6 +130,28 @@ SchemaT = dict[str, JsonT]
 _NO_TYPE = "__no_type__"
 
 
+_APPLICATOR_KEYWORDS: Final = ("allOf", "anyOf", "oneOf", "not")
+
+#: Keywords that don't constrain the instance.
+_ANNOTATION_KEYWORDS: Final = frozenset(
+    {
+        "$schema",
+        "$id",
+        "$defs",
+        "definitions",
+        "$comment",
+        "title",
+        "description",
+        "default",
+        "examples",
+        "example",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+    }
+)
+
+
 def type_getter(schema):
     """Group key for compound members: a list of types counts as untyped."""
     type_ = schema.get("type", _NO_TYPE)
@@ -2939,6 +2961,12 @@ class JSONSchemaProvider(BaseProvider):
             if dep_schemas:
                 schema["dependentSchemas"] = dep_schemas
 
+        applicators = [key for key in _APPLICATOR_KEYWORDS if key in schema]
+        if applicators and (
+            len(applicators) > 1 or set(schema) - set(applicators) - _ANNOTATION_KEYWORDS
+        ):
+            return self._generate_with_applicators(schema, applicators)
+
         # Handle enum without type (intercepted here because nullable_or_enum
         # decorator only fires on type-dispatched methods)
         if "enum" in schema and "type" not in schema:
@@ -2964,6 +2992,36 @@ class JSONSchemaProvider(BaseProvider):
                 type_val = chosen
             type_ = TypeName(type_val)
             return self._jsonschema_basic_type_from_schema(schema, type_)
+
+    def _generate_with_applicators(self, schema: SchemaT, applicators: list[str]) -> JsonT:
+        """
+        Generate for a schema with ``allOf``/``anyOf``/``oneOf``/``not`` beside other keywords.
+
+        Merge the other keywords with ``allOf`` and one branch of each of
+        ``anyOf``/``oneOf``, generate from that, and keep a value only if it
+        validates against the whole schema (which is how ``not`` and
+        ``oneOf``'s "exactly one" are enforced).
+        """
+        base = {key: val for key, val in schema.items() if key not in applicators}
+        last_error: Exception | None = None
+        for _ in range(self.context.max_search):
+            try:
+                candidate_schema = base
+                if "allOf" in schema:
+                    candidate_schema = compound_schema([candidate_schema, *schema["allOf"]])
+                for key in ("anyOf", "oneOf"):
+                    if key in schema:
+                        branch = self.generator.random_element(schema[key])
+                        candidate_schema = _merge_schemas(candidate_schema, branch)
+                value = self._from_schema(candidate_schema)
+            except (NoExampleFoundError, UnsatisfiableConstraintsError) as error:
+                last_error = error
+                continue
+            if self._schema_accepts_value(value, schema):
+                return value
+        if isinstance(last_error, UnsatisfiableConstraintsError):
+            raise last_error
+        raise NoExampleFoundError(f"Could not generate a value matching schema {schema!r}")
 
     @staticmethod
     def _schema_accepts_value(value: JsonT, schema: SchemaT) -> bool:
