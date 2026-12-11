@@ -2,9 +2,11 @@ default:
     @just --list
 
 docs-build:
+    uvx git-cliff -o CHANGELOG.md
     uv run --group docs mkdocs build --strict
 
 docs-serve port="8000":
+    uvx git-cliff -o CHANGELOG.md
     uv run --group docs mkdocs serve --dev-addr 127.0.0.1:{{port}} --livereload
 
 shell:

@@ -61,6 +61,8 @@ Hooks are defined in `.pre-commit-config.yaml` and run via `prek` in CI. They in
 
 Docs are built with mkdocs-material and deployed to GitHub Pages automatically on push to `main` (via `.github/workflows/docs.yml`). The same workflow builds the docs on every PR without deploying them, so a broken build fails the PR.
 
+The Changelog page is generated from the git history by [git-cliff](https://git-cliff.org/) (config in `.cliff.toml`): `just docs-build`, `just docs-serve` and the docs workflow write `CHANGELOG.md` at the repo root (git-ignored), and `docs/src/changelog.md` includes it. Only conventional commits (`feat:`, `fix:`, ...) appear; `docs:` commits are skipped.
+
 ```bash
 just docs-serve       # preview locally at http://127.0.0.1:8000
 just docs-build       # check for build errors
@@ -68,7 +70,7 @@ just docs-build       # check for build errors
 
 ## Releasing
 
-Releases are triggered by pushing a version tag. The workflow (`.github/workflows/release.yml`) runs quality gates, builds distributions, validates them on Python 3.11 and 3.14, publishes to PyPI (via trusted publishing), and creates a GitHub Release.
+Releases are triggered by pushing a version tag. The workflow (`.github/workflows/release.yml`) runs quality gates, builds distributions, validates them on Python 3.11 and 3.14, generates the release's changelog with git-cliff, publishes to PyPI (via trusted publishing), and creates a GitHub Release with that changelog as its body.
 
 ### Steps
 
