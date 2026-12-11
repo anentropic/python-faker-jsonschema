@@ -21,6 +21,7 @@ from faker_jsonschema.provider import (
     LengthType,
     UnsatisfiableConstraintsError,
 )
+from tests.validation import assert_valid
 
 # ── Faker instance for PBT ───────────────────────────────────────────
 
@@ -534,7 +535,7 @@ def test_pbt_string_format_length_round_trip(schema):
         result = _faker.from_jsonschema(schema)
     except UnsatisfiableConstraintsError:
         return
-    validate(result, schema)
+    assert_valid(result, schema)
     if "minLength" in schema:
         assert len(result) >= schema["minLength"]
     if "maxLength" in schema:

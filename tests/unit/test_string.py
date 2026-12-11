@@ -3,7 +3,6 @@ import re
 from unittest.mock import patch
 
 import pytest
-from jsonschema import validate
 
 from faker_jsonschema.provider import (
     JSONSchemaProvider,
@@ -12,6 +11,7 @@ from faker_jsonschema.provider import (
     StringFormat,
     UnsatisfiableConstraintsError,
 )
+from tests.validation import assert_valid
 
 
 @pytest.mark.parametrize(
@@ -126,6 +126,7 @@ def test_jsonschema_format(faker, format_):
         format_=format_,
     )
     assert isinstance(result, format_type.return_type if format_type else str)
+    assert_valid(result, {"type": "string", "format": format_})
 
 
 @pytest.mark.parametrize(
@@ -375,7 +376,7 @@ def test_from_schema_string_round_trip(faker, repeats_for_slow, min_length, max_
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, str)
-        validate(result, schema)
+        assert_valid(result, schema)
 
 
 def test_from_schema_string_format_date(faker, repeats_for_slow):
@@ -384,7 +385,7 @@ def test_from_schema_string_format_date(faker, repeats_for_slow):
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, str)
-        validate(result, schema)
+        assert_valid(result, schema)
 
 
 def test_from_schema_string_format_email(faker, repeats_for_slow):
@@ -392,6 +393,7 @@ def test_from_schema_string_format_email(faker, repeats_for_slow):
     schema = {"type": "string", "format": "email"}
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
 
 
@@ -412,9 +414,8 @@ def test_format_time(faker, repeats_for_fast):
     schema = {"type": "string", "format": "time"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        # Should match HH:MM:SS with optional timezone
-        assert re.match(r"\d{2}:\d{2}:\d{2}", result)
 
 
 def test_format_time_direct(faker, repeats_for_fast):
@@ -422,7 +423,7 @@ def test_format_time_direct(faker, repeats_for_fast):
     for _ in range(repeats_for_fast):
         result = faker.jsonschema_string(format_="time")
         assert isinstance(result, str)
-        assert re.match(r"\d{2}:\d{2}:\d{2}", result)
+        assert_valid(result, {"type": "string", "format": "time"})
 
 
 def test_format_duration(faker, repeats_for_fast):
@@ -430,8 +431,8 @@ def test_format_duration(faker, repeats_for_fast):
     schema = {"type": "string", "format": "duration"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert result.startswith("P")
 
 
 def test_format_uri_reference(faker, repeats_for_fast):
@@ -439,8 +440,8 @@ def test_format_uri_reference(faker, repeats_for_fast):
     schema = {"type": "string", "format": "uri-reference"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert len(result) > 0
 
 
 def test_format_uri_template(faker, repeats_for_fast):
@@ -448,8 +449,8 @@ def test_format_uri_template(faker, repeats_for_fast):
     schema = {"type": "string", "format": "uri-template"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert "{" in result and "}" in result
 
 
 def test_format_iri(faker, repeats_for_fast):
@@ -457,8 +458,8 @@ def test_format_iri(faker, repeats_for_fast):
     schema = {"type": "string", "format": "iri"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert len(result) > 0
 
 
 def test_format_iri_reference(faker, repeats_for_fast):
@@ -466,8 +467,8 @@ def test_format_iri_reference(faker, repeats_for_fast):
     schema = {"type": "string", "format": "iri-reference"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert len(result) > 0
 
 
 def test_format_idn_email(faker, repeats_for_fast):
@@ -475,8 +476,8 @@ def test_format_idn_email(faker, repeats_for_fast):
     schema = {"type": "string", "format": "idn-email"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert "@" in result
 
 
 def test_format_idn_hostname(faker, repeats_for_fast):
@@ -484,8 +485,8 @@ def test_format_idn_hostname(faker, repeats_for_fast):
     schema = {"type": "string", "format": "idn-hostname"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert len(result) > 0
 
 
 def test_format_json_pointer(faker, repeats_for_fast):
@@ -493,8 +494,8 @@ def test_format_json_pointer(faker, repeats_for_fast):
     schema = {"type": "string", "format": "json-pointer"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert result.startswith("/")
 
 
 def test_format_relative_json_pointer(faker, repeats_for_fast):
@@ -502,8 +503,8 @@ def test_format_relative_json_pointer(faker, repeats_for_fast):
     schema = {"type": "string", "format": "relative-json-pointer"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
-        assert result[0].isdigit()
 
 
 def test_format_regex(faker, repeats_for_fast):
@@ -511,6 +512,7 @@ def test_format_regex(faker, repeats_for_fast):
     schema = {"type": "string", "format": "regex"}
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
+        assert_valid(result, schema)
         assert isinstance(result, str)
         # Verify it's actually a valid regex
         re.compile(result)
@@ -522,7 +524,7 @@ def test_from_schema_string_format_byte_round_trip(faker, repeats_for_fast):
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, str)
-        validate(result, schema)
+        assert_valid(result, schema)
 
 
 def test_from_schema_string_format_binary_round_trip(faker, repeats_for_fast):
@@ -531,7 +533,7 @@ def test_from_schema_string_format_binary_round_trip(faker, repeats_for_fast):
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, str)
-        validate(result, schema)
+        assert_valid(result, schema)
 
 
 # ── contentEncoding ──────────────────────────────────────────────────
@@ -691,7 +693,7 @@ def test_from_schema_content_encoding_base64_round_trip(faker, repeats_for_fast)
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, str)
-        validate(result, schema)
+        assert_valid(result, schema)
 
 
 def test_from_schema_content_encoding_binary_round_trip(faker, repeats_for_fast):
@@ -700,7 +702,7 @@ def test_from_schema_content_encoding_binary_round_trip(faker, repeats_for_fast)
     for _ in range(repeats_for_fast):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, str)
-        validate(result, schema)
+        assert_valid(result, schema)
 
 
 # -- Length-aware format tests -----------------------------------------------
@@ -709,20 +711,39 @@ def test_from_schema_content_encoding_binary_round_trip(faker, repeats_for_fast)
 class TestLengthAwareFormats:
     """Verify format methods respect minLength/maxLength constraints."""
 
+    @pytest.mark.parametrize(
+        "format_,lengths",
+        [
+            ("duration", range(3, 33)),
+            ("hostname", range(4, 40)),
+            ("uri", range(10, 40)),
+            ("json-pointer", range(1, 20)),
+            ("relative-json-pointer", range(1, 20)),
+        ],
+    )
+    def test_exact_length_is_still_valid_format(self, faker, repeats_for_slow, format_, lengths):
+        """Hitting an exact length must not cut the value into an invalid one."""
+        for length in lengths:
+            schema = {"type": "string", "format": format_, "minLength": length, "maxLength": length}
+            for _ in range(repeats_for_slow):
+                result = faker.from_jsonschema(schema)
+                assert len(result) == length
+                assert_valid(result, schema)
+
     def test_email_with_length_range(self, faker, repeats_for_fast):
         """format: email with minLength/maxLength should always succeed."""
         schema = {"type": "string", "format": "email", "minLength": 15, "maxLength": 60}
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            assert_valid(result, schema)
             assert 15 <= len(result) <= 60
-            assert "@" in result
 
     def test_idn_email_exact_high_length(self, faker, repeats_for_fast):
         """format: idn-email with exact high minLength=maxLength must produce valid result."""
         schema = {"type": "string", "format": "idn-email", "minLength": 97, "maxLength": 97}
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
-            validate(result, schema)
+            assert_valid(result, schema)
             assert len(result) == 97
 
     def test_email_exceeds_rfc_max(self, faker):
@@ -735,6 +756,7 @@ class TestLengthAwareFormats:
         schema = {"type": "string", "format": "hostname", "minLength": 30}
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            assert_valid(result, schema)
             assert len(result) >= 30
             assert "." in result
 
@@ -743,6 +765,7 @@ class TestLengthAwareFormats:
         schema = {"type": "string", "format": "uri", "minLength": 50, "maxLength": 100}
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            assert_valid(result, schema)
             assert 50 <= len(result) <= 100
             assert result.startswith("http")
 
@@ -756,8 +779,8 @@ class TestLengthAwareFormats:
         }
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            assert_valid(result, schema)
             assert 10 <= len(result) <= 30
-            assert result.startswith("/")
 
     def test_duration_with_length(self, faker, repeats_for_fast):
         """format: duration with length constraints."""
@@ -769,8 +792,8 @@ class TestLengthAwareFormats:
         }
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            assert_valid(result, schema)
             assert 3 <= len(result) <= 10
-            assert result.startswith("P")
 
     def test_duration_with_high_min_length(self, faker, repeats_for_fast):
         """format: duration with minLength near realistic max (18-25 chars)."""
@@ -782,8 +805,8 @@ class TestLengthAwareFormats:
         }
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            assert_valid(result, schema)
             assert 18 <= len(result) <= 25
-            assert result.startswith("P")
 
     def test_duration_with_very_high_min_length(self, faker, repeats_for_fast):
         """format: duration with minLength beyond realistic values (25-32 chars)."""
@@ -795,8 +818,8 @@ class TestLengthAwareFormats:
         }
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            assert_valid(result, schema)
             assert 25 <= len(result) <= 32
-            assert result.startswith("P")
 
     def test_duration_min_length_too_large(self, faker):
         """format: duration with minLength beyond max possible raises."""
@@ -813,6 +836,7 @@ class TestLengthAwareFormats:
         }
         for _ in range(repeats_for_fast):
             result = faker.from_jsonschema(schema)
+            assert_valid(result, schema)
             assert 5 <= len(result) <= 50
 
     def test_uri_path_max_zero_with_min_length_exceeds_base(self, provider):
