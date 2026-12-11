@@ -2,7 +2,7 @@ import itertools
 from decimal import Decimal
 
 import pytest
-from jsonschema import validate
+from jsonschema import Draft4Validator, validate
 
 from faker_jsonschema.provider import UnsatisfiableConstraintsError
 
@@ -171,6 +171,20 @@ def test_from_schema_number_multiple_of(faker, repeats_for_fast):
         result = faker.from_jsonschema(schema)
         assert isinstance(result, (float, int))
         validate(result, schema)
+
+
+def test_from_schema_number_exclusive_draft04(faker, repeats_for_fast):
+    """from_schema round trip with draft-04 boolean exclusiveMinimum / exclusiveMaximum."""
+    schema = {
+        "type": "number",
+        "minimum": 0.5,
+        "maximum": 1.5,
+        "exclusiveMinimum": True,
+        "exclusiveMaximum": True,
+    }
+    for _ in range(repeats_for_fast):
+        result = faker.from_jsonschema(schema)
+        Draft4Validator(schema).validate(result)
 
 
 # ── Draft-06+ exclusiveMinimum / exclusiveMaximum ────────────────────
