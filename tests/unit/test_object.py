@@ -2,9 +2,10 @@ import itertools
 import re
 
 import pytest
+from faker import Faker
 from jsonschema import validate
 
-from faker_jsonschema.provider import UnsatisfiableConstraintsError
+from faker_jsonschema.provider import JSONSchemaProvider, UnsatisfiableConstraintsError
 
 
 @pytest.fixture()
@@ -791,6 +792,47 @@ class TestObjectEdgeCases:
         }
         for _ in range(repeats_for_slow):
             validate(faker.from_jsonschema(schema), schema)
+
+    @pytest.mark.parametrize(
+        ("dependent_required", "size", "expected"),
+        [
+            # the only valid object is {b, c}: picking `a` overflows maxProperties
+            ({"a": ["b", "c"]}, 2, {"b", "c"}),
+            # the only valid object is {b, c, d}: picking `a` (which brings `b`)
+            # fits, but then every remaining key overflows, so `a` is a dead end
+            ({"a": ["b"], "c": ["d"], "d": ["c"]}, 3, {"b", "c", "d"}),
+        ],
+    )
+    def test_optional_keys_never_pick_a_trigger_that_cannot_fit(
+        self, monkeypatch, dependent_required, size, expected
+    ):
+        """
+        Choosing optional keys must not depend on retries to dodge dependentRequired.
+
+        With one attempt per object, every seed has to land on the valid key set.
+        """
+        monkeypatch.setattr(JSONSchemaProvider, "_OBJECT_ATTEMPTS", 1)
+        schema = {
+            "type": "object",
+            "properties": {key: {"type": "string"} for key in "abcd"[: size + 1]},
+            "additionalProperties": False,
+            "dependentRequired": dependent_required,
+            "minProperties": size,
+            "maxProperties": size,
+        }
+        failures = []
+        for seed in range(100):
+            fake = Faker()
+            fake.add_provider(JSONSchemaProvider)
+            fake.seed_instance(seed)
+            try:
+                result = fake.from_jsonschema(schema)
+            except UnsatisfiableConstraintsError as error:
+                failures.append((seed, str(error)))
+                continue
+            validate(result, schema)
+            assert set(result) == expected
+        assert not failures, f"{len(failures)}/100 seeds failed, e.g. {failures[0]}"
 
     def test_dependent_required_is_transitive(self, faker, repeats_for_slow):
         """A dependency added by dependentRequired brings its own dependencies."""
