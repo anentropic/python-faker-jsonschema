@@ -872,6 +872,52 @@ class TestLengthAwareFormats:
         )
 
 
+# -- Pattern semantics -------------------------------------------------------
+
+
+class TestPatternSemantics:
+    """``pattern`` is an ECMA-262 regex, matched as a search."""
+
+    @pytest.mark.parametrize(
+        "pattern,js_fullmatch",
+        [
+            (r"^\d{3}$", r"[0-9]{3}"),
+            (r"^\w+$", r"[A-Za-z0-9_]+"),
+            (r"^[0-9]{5}$", r"[0-9]{5}"),
+        ],
+    )
+    def test_js_semantics(self, faker, repeats_for_fast, pattern, js_fullmatch):
+        r"""``\d``/``\w`` are ASCII in JS and ``$`` does not match before a trailing newline."""
+        for _ in range(repeats_for_fast):
+            result = faker.jsonschema_string(pattern=pattern)
+            assert re.fullmatch(js_fullmatch, result), repr(result)
+
+    def test_reproducible_under_faker_seed(self):
+        """Pattern strings follow Faker's seed like every other generated value."""
+        from faker import Faker
+
+        def generate(seed: int) -> list[str]:
+            fake = Faker()
+            fake.add_provider(JSONSchemaProvider)
+            fake.seed_instance(seed)
+            return [fake.jsonschema_string(pattern=r"^[a-z]{3,12}$") for _ in range(5)]
+
+        assert generate(1234) == generate(1234)
+
+    def test_works_inside_a_hypothesis_test(self, faker):
+        """Generating a pattern string must not depend on running outside Hypothesis."""
+        from hypothesis import given, settings
+        from hypothesis import strategies as st
+
+        @settings(max_examples=5, deadline=None)
+        @given(st.integers())
+        def inner(_):
+            result = faker.jsonschema_string(pattern=r"^[a-z]{3}$")
+            assert re.fullmatch(r"[a-z]{3}", result)
+
+        inner()
+
+
 # -- Pattern + length tests -------------------------------------------------
 
 
