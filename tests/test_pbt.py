@@ -477,11 +477,7 @@ def test_pbt_ref_round_trip(schema):
 # Build a list of (format_name, min_valid, max_valid) for VARIABLE_RANGE formats
 _FORMAT_RANGES = []
 for _name, _fmt in JSONSchemaProvider.STRING_FORMATS.items():
-    if (
-        _fmt.length_type is LengthType.VARIABLE_RANGE
-        and isinstance(_fmt.lengths, range)
-        and _fmt.return_type is str  # exclude bytes-returning formats
-    ):
+    if _fmt.length_type is LengthType.VARIABLE_RANGE and isinstance(_fmt.lengths, range):
         _FORMAT_RANGES.append((_name, _fmt.lengths.start, _fmt.lengths.stop - 1))
 
 

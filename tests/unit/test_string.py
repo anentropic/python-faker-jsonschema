@@ -121,11 +121,10 @@ def test_jsonschema_pattern(
     ),
 )
 def test_jsonschema_format(faker, format_):
-    format_type = JSONSchemaProvider.STRING_FORMATS.get(format_)
     result = faker.jsonschema_string(
         format_=format_,
     )
-    assert isinstance(result, format_type.return_type if format_type else str)
+    assert isinstance(result, str)
     assert_valid(result, {"type": "string", "format": format_})
 
 
@@ -165,7 +164,7 @@ def test_jsonschema_format_min_max_length_fixed(faker, min_length, max_length):
         min_length=min_length,
         max_length=max_length,
     )
-    assert isinstance(result, format_type.return_type if format_type else str)
+    assert isinstance(result, str)
     assert min_length <= len(result)
     if max_length is not None:
         assert len(result) <= max_length
@@ -198,7 +197,7 @@ def test_jsonschema_format_min_max_length_variable_singular(faker, min_length, m
         min_length=min_length,
         max_length=max_length,
     )
-    assert isinstance(result, format_type.return_type)
+    assert isinstance(result, str)
     assert min_length <= len(result)
     if max_length is not None:
         assert len(result) <= max_length
@@ -305,7 +304,7 @@ def test_jsonschema_format_min_max_length_variable_range(faker, min_length, max_
         min_length=min_length,
         max_length=max_length,
     )
-    assert isinstance(result, format_type.return_type)
+    assert isinstance(result, str)
     assert min_length <= len(result)
     if max_length is not None:
         assert len(result) <= max_length
@@ -350,7 +349,7 @@ def test_jsonschema_format_min_max_length_hostname(faker, min_length, max_length
         min_length=min_length,
         max_length=max_length,
     )
-    assert isinstance(result, format_type.return_type)
+    assert isinstance(result, str)
     assert min_length <= len(result)
     if max_length is not None:
         assert len(result) <= max_length

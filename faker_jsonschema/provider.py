@@ -120,7 +120,7 @@ COMPOUND_TYPES = {
 }
 
 
-StrT = str | bytes
+StrT = str
 
 JsonT = StrT | int | float | bool | None | list["JsonT"] | dict[str, "JsonT"]
 
@@ -171,7 +171,6 @@ def _type_names(type_: str | list[str] | None) -> set[TypeName]:
 class StringFormat:
     length_type: LengthType
     lengths: Iterable[int] | range | None = None
-    return_type: StrT = str
 
     def validate_constraints(self, min_length: int, max_length: int | None) -> bool:
         assert min_length >= 0
@@ -698,13 +697,11 @@ class JSONSchemaProvider(BaseProvider):
         ),
         "byte": StringFormat(
             length_type=LengthType.VARIABLE_RANGE,
-            return_type=str,
             # returned length is a multiple of 4 (default maxLength is 255)
             lengths=range(0, 256, 4),
         ),
         "binary": StringFormat(
             length_type=LengthType.VARIABLE_SINGULAR,
-            return_type=str,
         ),
         # mentioned in OpenAPI spec as examples:
         # ----------
@@ -1268,8 +1265,8 @@ class JSONSchemaProvider(BaseProvider):
             pattern: "The regular expression syntax used is from JavaScript
                 (more specifically, ECMA 262). Without ^...$, pattern works as
                 a partial match, that is, matches any string that contains the
-                specified regular expression."
-                ...but obviously we just use python built-in regex
+                specified regular expression." The pattern is translated to
+                JS semantics (see ``js_regex``) before generating.
             format_: OpenAPI mandates some specific formats, others are allowed
                 without having a formal meaning in the spec. We will attempt to
                 match the format to a faker method (since many of them coincide
@@ -1849,9 +1846,10 @@ class JSONSchemaProvider(BaseProvider):
         else:
             raise TypeError(mode)
 
-        # TODO:
-        # https://json-schema.org/draft-07/json-schema-validation.html#rfc.section.6.2.1
-        # multiple_of must be > 0
+        # The spec requires multipleOf > 0
+        # (https://json-schema.org/draft-07/json-schema-validation.html#rfc.section.6.2.1).
+        # 0 is rejected below; a negative value has the same multiples as its
+        # absolute value and is accepted as such (the tests rely on this).
 
         # Numeric exclusiveMinimum/exclusiveMaximum (draft-06+).  Schemas in the
         # draft-04 boolean form are normalised to this form before they get here;

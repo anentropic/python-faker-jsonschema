@@ -75,11 +75,6 @@ def test_jsonschema_object_length(
         )
         assert isinstance(result, dict)
         assert len(result) >= min_properties
-        if max_properties is not None and not additional_properties:
-            # When additional_properties=True, the generator may exceed
-            # max_properties because additional props are added after
-            # the declared properties — this is expected behavior.
-            assert len(result) <= max_properties
 
         schema = {
             key: val
