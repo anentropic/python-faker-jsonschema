@@ -320,6 +320,40 @@ class TestArrayUniqueItemsEdgeCases:
             assert all(x % 5 == 0 for x in result)
             validate(result, schema)
 
+    @pytest.mark.parametrize(
+        "items",
+        [
+            {"type": "integer"},
+            {"type": "integer", "minimum": 0},
+            {"type": "integer", "maximum": 0},
+        ],
+        ids=["unbounded", "min-only", "max-only"],
+    )
+    def test_unique_integers_without_both_bounds_respect_min_items(
+        self, faker, repeats_for_slow, items
+    ):
+        """UniqueItems with a half- or un-bounded integer schema still meets minItems."""
+        schema = {"type": "array", "items": items, "uniqueItems": True, "minItems": 3}
+        for _ in range(repeats_for_slow):
+            result = faker.from_jsonschema(schema)
+            assert len(result) >= 3
+            validate(result, schema)
+
+    def test_unique_bounded_integers_respect_max_contains(self, faker, repeats_for_slow):
+        """Sampled unique integers must not push the contains count past maxContains."""
+        schema = {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 1000},
+            "contains": {"type": "integer", "minimum": 0, "maximum": 100},
+            "maxContains": 1,
+            "uniqueItems": True,
+            "minItems": 5,
+            "maxItems": 5,
+        }
+        for _ in range(repeats_for_slow):
+            result = faker.from_jsonschema(schema)
+            validate(result, schema)
+
     def test_sample_unique_from_integer_range_direct(self, faker):
         """Unit test for _sample_unique_from_integer_range helper."""
         from faker_jsonschema.provider import JSONSchemaProvider, JsonVal
