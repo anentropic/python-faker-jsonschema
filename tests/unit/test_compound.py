@@ -307,6 +307,28 @@ class TestIfThenElseEdgeCases:
         assert saw_then, "then-branch was never observed"
         assert saw_else, "else-branch was never observed"
 
+    def test_else_branch_reached_when_if_has_two_keywords(self, faker, repeats_for_slow):
+        """
+        Negating ``if`` with several keywords must give a satisfiable else branch.
+
+        not (0 <= x <= 10) is x < 0 OR x > 10, not x < 0 AND x > 10.
+        """
+        schema = {
+            "type": "integer",
+            "minimum": -100,
+            "maximum": 100,
+            "if": {"minimum": 0, "maximum": 10},
+            "then": {"const": 5},
+            "else": {"multipleOf": 7},
+        }
+        saw_else = False
+        for _ in range(repeats_for_slow * 3):
+            result = faker.from_jsonschema(schema)
+            validate(result, schema)
+            if not 0 <= result <= 10:
+                saw_else = True
+        assert saw_else, "else-branch was never observed"
+
     def test_if_then_else_integer_constraints(self, faker, repeats_for_fast):
         """
         if/then/else constraining an integer: proper constraint intersection.
