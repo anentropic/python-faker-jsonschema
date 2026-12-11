@@ -32,13 +32,14 @@
 'LLL-5683'
 ```
 
-**Strategy:** uses [Hypothesis `st.from_regex`](https://hypothesis.readthedocs.io/en/latest/data.html#hypothesis.strategies.from_regex) to generate a string matching the regex. JSON Schema regexes are JavaScript-compatible (ECMA 262) so we have a custom translator before handing it off to the Hypothesis (Python) generator. Matching rules follow JS; without `^...$` anchors it matches as a substring.
+**Strategy:** JSON Schema regexes are JavaScript (ECMA 262) regexes, so the pattern is first translated to JS semantics (`\d` and `\w` are ASCII-only, `$` doesn't match before a trailing newline). A random string is then built from the parsed regex, using Faker's random generator, so the output follows `Faker.seed`. Each candidate is checked against the translated pattern. Matching rules follow JS; without `^...$` anchors it matches as a substring.
 
 **Limitations:**
 
 - `pattern` and `format` are mutually exclusive — `pattern` takes precedence when both are specified.
-- For unanchored patterns (no `$` end anchor), short regex matches are automatically padded with random characters to meet `minLength`, since JSON Schema `pattern` uses substring matching (`re.search`).
-- Anchored patterns (`^...$`) with very tight `minLength`/`maxLength` constraints may exhaust the search budget and raise `NoExampleFoundError`.
+- For unanchored patterns, short regex matches are padded with random characters to meet `minLength`, since JSON Schema `pattern` uses substring matching (`re.search`).
+- Lookaheads and lookbehinds are not generated for; candidates that fail them are retried, so patterns that rely on them heavily may exhaust the search budget.
+- Anchored patterns (`^...$`) with very tight `minLength`/`maxLength` constraints may exhaust the search budget and raise `UnsatisfiableConstraintsError`.
 
 ---
 

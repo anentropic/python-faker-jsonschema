@@ -198,7 +198,6 @@ version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "faker" },
-    { name = "hypothesis" },
     { name = "jsonschema" },
     { name = "pytz" },
     { name = "wrapt" },
@@ -208,6 +207,7 @@ dependencies = [
 dev = [
     { name = "basedpyright" },
     { name = "flaky" },
+    { name = "hypothesis" },
     { name = "ipython" },
     { name = "jsonschema", extra = ["format-nongpl"] },
     { name = "pdbpp" },
@@ -222,7 +222,6 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "faker", specifier = ">=37.0.0" },
-    { name = "hypothesis", specifier = ">=6.0.0" },
     { name = "jsonschema", specifier = ">=4.0.0" },
     { name = "pytz", specifier = ">=2024.1" },
     { name = "wrapt", specifier = ">=1.16.0" },
@@ -232,6 +231,7 @@ requires-dist = [
 dev = [
     { name = "basedpyright", specifier = ">=1.38.2" },
     { name = "flaky", specifier = ">=3.8.1" },
+    { name = "hypothesis", specifier = ">=6.0.0" },
     { name = "ipython", specifier = ">=8.0.0" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.0.0" },
     { name = "pdbpp", specifier = ">=0.12.1" },

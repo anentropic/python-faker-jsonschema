@@ -47,7 +47,7 @@ This project exists because I have used [joke2k's Faker lib](https://github.com/
 
 JSON Schema has some property specs defined as regex in JS syntax. So we need a way to translate those into Python/PCRE syntax that we can execute. We have vendored a fork of the now unmaintained [`Zac-HD/js-regex`](https://github.com/Zac-HD/js-regex) lib for that purpose, which unlocked that feature for us.
 
-And then we needed a way to generate random values that match such a regex, for this we make use of the brilliant [Hypothesis](https://hypothesis.readthedocs.io/en/latest/) Property-based testing library, which has a handy `from_regex()` generation strategy. We also have some PBT tests using Hypothesis for its intended purpose.
+We build random strings from the parsed regex ourselves, so they follow Faker's seed. The test suite uses the brilliant [Hypothesis](https://hypothesis.readthedocs.io/en/latest/) property-based testing library.
 
 ## Contributing
 

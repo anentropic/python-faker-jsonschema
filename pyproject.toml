@@ -7,7 +7,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "faker>=37.0.0",
-    "hypothesis>=6.0.0",
     "jsonschema>=4.0.0",
     "pytz>=2024.1",
     "wrapt>=1.16.0",
@@ -22,6 +21,7 @@ Source = "https://github.com/anentropic/python-faker-jsonschema"
 dev = [
     "basedpyright>=1.38.2",
     "flaky>=3.8.1",
+    "hypothesis>=6.0.0",
     "ipython>=8.0.0",
     "jsonschema[format-nongpl]>=4.0.0",
     "pdbpp>=0.12.1",

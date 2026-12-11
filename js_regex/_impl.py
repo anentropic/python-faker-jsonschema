@@ -167,6 +167,11 @@ def _prepare_and_parse(pattern: str, flags: int = 0) -> sre_parse.SubPattern:
     return parsed
 
 
+def parse(pattern: str, flags: int = 0) -> sre_parse.SubPattern:
+    """Parse the given string as a Javascript regex, returning the translated parse tree."""
+    return _prepare_and_parse(pattern, flags=flags)
+
+
 @lru_cache(maxsize=512)  # Matches the internal cache size for re.compile
 def compile(pattern: str, flags: int = 0) -> Pattern[str]:
     """

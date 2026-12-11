@@ -6,7 +6,6 @@ import operator
 import quopri
 import re
 import sys
-import warnings
 from base64 import b16encode, b32encode, b64encode
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -23,11 +22,11 @@ from typing import (
 
 import pytz
 from faker.providers import BaseProvider
-from hypothesis import strategies as st
 from jsonschema import ValidationError, validate
 from wrapt import ObjectProxy
 
 import js_regex
+from faker_jsonschema._regex import RegexStringGenerator
 
 """
 TODO: rename as OpenAPI
@@ -1232,50 +1231,32 @@ class JSONSchemaProvider(BaseProvider):
         if pattern is not None:
             # (returns early)
             # NOTE: `format` is ignored if `pattern` is given
-            # Validate as JS regex (raises NotJavascriptRegex for incompatible patterns)
-            js_regex.compile(pattern)
-
-            # JSON Schema `pattern` uses partial match (re.search), so for
-            # patterns without an end anchor we can pad short results with
-            # random characters to meet minLength.
-            has_end_anchor = bool(
-                re.search(r"(?<!\\)\$\Z", pattern) or re.search(r"(?<!\\)\\[Zz]\Z", pattern)
+            # Parse as a JS regex (raises NotJavascriptRegex for incompatible
+            # patterns); the translated tree and compiled pattern have ECMA-262
+            # semantics for \d, \w, \s and $.
+            parsed = js_regex.parse(pattern)
+            compiled = js_regex.compile(pattern)
+            # Open-ended repeats need to reach minLength on their own when the
+            # pattern is anchored.
+            regex_gen = RegexStringGenerator(
+                self.generator.random, repeat_extra=max(10, min_length)
             )
-            can_pad = not has_end_anchor and min_length > 0
-
-            # Use from_regex strategy with .example() for varied output;
-            # hypothesis.find() shrinks to minimal examples which is not
-            # suitable for data generation (always produces same value).
-            regex_st = st.from_regex(re.compile(pattern))
-            if min_length > 0:
-                regex_st = regex_st.filter(lambda s: len(s) >= min_length)
-            if max_length is not None:
-                regex_st = regex_st.filter(lambda s: len(s) <= max_length)
-            compiled = re.compile(pattern)
             for _ in range(self.context.max_search):
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
-                        example = regex_st.example()
-                except Exception:  # noqa: BLE001 — Hypothesis .example() can raise many internal errors
-                    break
-                if is_valid(example):
+                example = regex_gen.generate(parsed)
+                if max_length is not None and len(example) > max_length:
+                    continue
+                if len(example) < min_length:
+                    # JSON Schema `pattern` is a search, so an unanchored
+                    # pattern still matches with characters around the match.
+                    high = max_length if max_length is not None else min_length
+                    target = self.generator.random_int(min_length, high)
+                    split = self.generator.random_int(0, target - len(example))
+                    pad = self.generator.pystr(
+                        min_chars=target - len(example), max_chars=target - len(example)
+                    )
+                    example = pad[:split] + example + pad[split:]
+                if compiled.search(example):
                     return example
-                # If too short and pattern allows padding, extend
-                if can_pad and len(example) < min_length:
-                    padding_needed = min_length - len(example)
-                    if max_length is not None:
-                        pad_max = max_length - len(example)
-                    else:
-                        pad_max = padding_needed
-                    if pad_max >= padding_needed:
-                        padding = self.generator.pystr(
-                            min_chars=padding_needed,
-                            max_chars=pad_max,
-                        )
-                        padded = example + padding
-                        if compiled.search(padded) and is_valid(padded):
-                            return padded
             raise UnsatisfiableConstraintsError(
                 f"Unable to generate any random value that matches "
                 f"pattern: /{pattern}/ and minLength: {min_length}, "
