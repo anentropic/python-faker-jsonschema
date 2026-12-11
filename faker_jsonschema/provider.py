@@ -2549,6 +2549,10 @@ class JSONSchemaProvider(BaseProvider):
                 for i in range(evaluated_up_to, len(generated)):
                     generated[i] = self.descend_into(self._from_schema)(unevaluated_items)
 
+        if len(generated) < min_items:
+            raise UnsatisfiableConstraintsError(
+                f"Could only generate {len(generated)} of minItems: {min_items} array items."
+            )
         return generated
 
     def jsonschema_object(
