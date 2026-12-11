@@ -712,3 +712,12 @@ def test_contains_without_items(faker, repeats_for_slow):
         assert len(result) >= 5
         matching = sum(1 for x in result if isinstance(x, int) and 100 <= x <= 200)
         assert matching >= 3, f"Expected >= 3 matching ints, got {matching}: {result}"
+
+
+def test_array_max_items_is_reachable(faker, repeats_for_fast):
+    """``maxItems`` is inclusive, so arrays of exactly that length must appear."""
+    lengths = {
+        len(faker.jsonschema_array(items={"type": "integer"}, min_items=0, max_items=1))
+        for _ in range(repeats_for_fast)
+    }
+    assert lengths == {0, 1}

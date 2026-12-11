@@ -961,3 +961,12 @@ class TestPatternWithLength:
             result = faker.from_jsonschema(schema)
             assert 5 <= len(result) <= 10
             assert re.search(r"^[a-z]{5,10}$", result)
+
+
+def test_password_max_length_is_reachable(faker, repeats_for_fast):
+    """``maxLength`` is inclusive for password lengths."""
+    lengths = {
+        len(faker.jsonschema_string(format_="password", min_length=8, max_length=9))
+        for _ in range(repeats_for_fast)
+    }
+    assert lengths == {8, 9}

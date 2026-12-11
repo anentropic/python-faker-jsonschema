@@ -364,3 +364,9 @@ class TestMultipleOfEdgeCasesInteger:
         """MultipleOf that can't be satisfied raises UnsatisfiableConstraintsError."""
         with pytest.raises(UnsatisfiableConstraintsError):
             faker.jsonschema_integer(minimum=1, maximum=4, multiple_of=5)
+
+
+def test_integer_maximum_is_reachable(faker, repeats_for_fast):
+    """``maximum`` is inclusive, so it must be generated sometimes."""
+    results = {faker.jsonschema_integer(minimum=0, maximum=1) for _ in range(repeats_for_fast)}
+    assert results == {0, 1}
