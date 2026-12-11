@@ -19,6 +19,7 @@ from typing import (
     Optional,
     TypeVar,
 )
+from urllib.parse import unquote
 
 import pytz
 from faker.providers import BaseProvider
@@ -381,6 +382,24 @@ def _negation_alternatives(schema: SchemaT, typed: bool = True) -> list[SchemaT]
             alternative["type"] = type_
         alternatives.append(alternative)
     return alternatives
+
+
+def _resolve_json_pointer(document: JsonT, pointer: str) -> JsonT | None:
+    """
+    Resolve a URI-fragment JSON Pointer (RFC 6901) such as ``/$defs/a~1b``.
+
+    Returns ``None`` when a step is missing.
+    """
+    target = document
+    for part in pointer.split("/")[1:] if pointer else []:
+        part = unquote(part).replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and part in target:
+            target = target[part]
+        elif isinstance(target, list) and part.isdigit() and int(part) < len(target):
+            target = target[int(part)]
+        else:
+            return None
+    return target
 
 
 def _json_value_key(value: JsonT) -> str:
@@ -3058,11 +3077,10 @@ class JSONSchemaProvider(BaseProvider):
 
     def _resolve_ref(self, schema: SchemaT) -> SchemaT:
         """
-        Resolve a ``$ref`` against the root schema's ``$defs``/``definitions``.
+        Resolve a local ``$ref`` (a JSON Pointer into the root schema).
 
-        If the reference is a JSON pointer of the form ``#/$defs/<name>`` or
-        ``#/definitions/<name>``, look into the root schema stored on
-        ``Context``.  Any keys in *schema* alongside ``$ref`` are merged into
+        The pointer (e.g. ``#/$defs/<name>``) is resolved against the root
+        schema stored on ``Context``.  Any keys in *schema* alongside ``$ref`` are merged into
         the resolved schema (per draft 2019-09+, keywords may appear next to
         ``$ref``).
 
@@ -3089,15 +3107,9 @@ class JSONSchemaProvider(BaseProvider):
             )
 
         resolved = None
-        if ref.startswith("#/"):
-            # walk the JSON pointer
-            pointer = ref[2:].split("/")
-            target = root
-            for part in pointer:
-                target = target.get(part) if isinstance(target, dict) else None
-                if target is None:
-                    break
-            if target is not None and isinstance(target, dict):
+        if ref == "#" or ref.startswith("#/"):
+            target = _resolve_json_pointer(root, ref[1:])
+            if isinstance(target, dict):
                 resolved = target
 
         if resolved is None:
