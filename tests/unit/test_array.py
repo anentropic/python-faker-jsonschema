@@ -687,6 +687,21 @@ def test_contains_with_maxcontains(faker, repeats_for_slow):
         validate(result, schema)
 
 
+def test_max_contains_when_most_items_match_contains(faker, repeats_for_slow):
+    """Once maxContains is used up, fill the array with items that don't match contains."""
+    schema = {
+        "type": "array",
+        "items": {"type": "integer"},
+        "contains": {"type": "integer", "minimum": 100},
+        "minContains": 2,
+        "maxContains": 3,
+        "minItems": 4,
+        "maxItems": 6,
+    }
+    for _ in range(repeats_for_slow):
+        validate(faker.from_jsonschema(schema), schema)
+
+
 def test_contains_disjoint_from_items(faker, repeats_for_slow):
     """
     Contains schema is disjoint from items.
