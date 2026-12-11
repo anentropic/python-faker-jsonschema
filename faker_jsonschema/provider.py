@@ -180,10 +180,18 @@ class JsonVal(ObjectProxy):
 
     def __init__(self, val: JsonT):
         super().__init__(val)
-        self._self_hash = hash(json.dumps(val))
+        self._self_key = _json_value_key(val)
 
     def __hash__(self) -> int:
-        return self._self_hash
+        return hash(self._self_key)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, JsonVal):
+            return self._self_key == other._self_key
+        return self._self_key == _json_value_key(other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
 
 
 EnumVal = TypeVar("EnumVal", bound=JsonT)
@@ -327,8 +335,25 @@ def _dependent_closure(keys: Iterable[str], dependent_required: dict[str, list[s
     return closure
 
 
+def _normalize_json_numbers(value: JsonT) -> JsonT:
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, list):
+        return [_normalize_json_numbers(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _normalize_json_numbers(v) for k, v in value.items()}
+    return value
+
+
 def _json_value_key(value: JsonT) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    """
+    Return a canonical string for *value*: equal keys mean equal JSON values.
+
+    This is JSON Schema's equality (as used by ``uniqueItems``, ``enum`` and
+    ``const``): object key order doesn't matter, ``1`` equals ``1.0``, and
+    ``true`` is not ``1``.
+    """
+    return json.dumps(_normalize_json_numbers(value), sort_keys=True, separators=(",", ":"))
 
 
 def _schema_keyword_candidates(schema: SchemaT) -> list[JsonT] | None:
