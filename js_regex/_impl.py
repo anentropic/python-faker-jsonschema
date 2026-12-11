@@ -239,7 +239,7 @@ def check_features(parsed: Any, flags: int, pattern: str) -> None:
             if python_version >= (3, 6) and (value[1] | value[2]):  # pragma: no cover
                 raise NotJavascriptRegex(
                     "Javascript regular expressions do not support "
-                    "subpattern flags (pattern={pattern!r})"
+                    f"subpattern flags (pattern={pattern!r})"
                 )
         elif code == sre_constants.AT:
             # Regexes like '^...', '...$', '\bfoo', '\Bfoo', '\A', '\Z'
