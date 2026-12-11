@@ -61,10 +61,20 @@ def test_resolve_multiple_of_right_divides():
     assert _resolve_multiple_of(3, 6) == 6
 
 
-def test_resolve_multiple_of_neither():
-    """5 and 3 — neither divides the other."""
-    with pytest.raises(UnsatisfiableConstraintsError):
-        _resolve_multiple_of(5, 3)
+@pytest.mark.parametrize(
+    "left,right,expected",
+    [
+        (5, 3, 15),
+        (4, 6, 12),
+        (0.1, 0.3, 0.3),
+        (0.3, 0.1, 0.3),
+        (0.2, 0.3, 0.6),
+        (1.5, 2, 6),
+    ],
+)
+def test_resolve_multiple_of_least_common_multiple(left, right, expected):
+    """Neither divides the other: the least common multiple satisfies both."""
+    assert _resolve_multiple_of(left, right) == expected
 
 
 def test_resolve_multiple_of_same():
