@@ -354,6 +354,23 @@ class TestArrayUniqueItemsEdgeCases:
             result = faker.from_jsonschema(schema)
             validate(result, schema)
 
+    @pytest.mark.parametrize(
+        "items",
+        [
+            {"type": "integer", "minimum": 1, "exclusiveMaximum": 3.5},
+            {"type": "integer", "exclusiveMinimum": 0.5, "maximum": 3},
+            {"type": "integer", "minimum": 1, "exclusiveMinimum": -10, "maximum": 3},
+            {"type": "integer", "exclusiveMinimum": 0, "maximum": 30, "exclusiveMaximum": 3.2},
+        ],
+    )
+    def test_unique_integer_domain_bounds(self, faker, repeats_for_slow, items):
+        """Fractional exclusive bounds and the tighter of two bounds give the domain {1, 2, 3}."""
+        schema = {"type": "array", "items": items, "uniqueItems": True, "minItems": 3}
+        for _ in range(repeats_for_slow):
+            result = faker.from_jsonschema(schema)
+            assert sorted(result) == [1, 2, 3]
+            validate(result, schema)
+
     def test_sample_unique_from_integer_range_direct(self, faker):
         """Unit test for _sample_unique_from_integer_range helper."""
         from faker_jsonschema.provider import JSONSchemaProvider, JsonVal
