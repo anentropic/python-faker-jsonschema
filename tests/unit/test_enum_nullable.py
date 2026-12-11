@@ -28,6 +28,20 @@ def test_jsonval_hashable():
     assert v5.__wrapped__ is None
 
 
+def test_jsonval_equality_follows_json_schema():
+    """JsonVal equality and hashing agree, and follow JSON Schema's uniqueItems rules."""
+    # key order doesn't matter
+    assert len({JsonVal({"a": 1, "b": 2}), JsonVal({"b": 2, "a": 1})}) == 1
+    # 1 and 1.0 are the same JSON number
+    assert JsonVal(1) == JsonVal(1.0)
+    assert len({JsonVal(1), JsonVal(1.0)}) == 1
+    assert len({JsonVal([1]), JsonVal([1.0])}) == 1
+    # booleans are not numbers
+    assert JsonVal(True) != JsonVal(1)
+    assert JsonVal(False) != JsonVal(0)
+    assert len({JsonVal(True), JsonVal(1)}) == 2
+
+
 def test_jsonenum_creation():
     """JsonEnum is a FrozenSet of JsonVal."""
     enum = JsonEnum([1, "hello", {"key": "val"}, [1, 2], None])
