@@ -10,8 +10,8 @@ from base64 import b16encode, b32encode, b64encode
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
-from fractions import Fraction
 from enum import Enum, StrEnum, auto
+from fractions import Fraction
 from functools import partial, reduce, wraps
 from numbers import Number
 from random import shuffle
@@ -131,7 +131,19 @@ _NO_TYPE = "__no_type__"
 
 
 def type_getter(schema):
-    return schema.get("type", _NO_TYPE)
+    """Group key for compound members: a list of types counts as untyped."""
+    type_ = schema.get("type", _NO_TYPE)
+    return _NO_TYPE if isinstance(type_, list) else type_
+
+
+def _type_names(type_: str | list[str] | None) -> set[TypeName]:
+    """The types a ``type`` keyword allows, with ``integer`` implied by ``number``."""
+    if type_ is None:
+        return set()
+    names = {TypeName(t) for t in (type_ if isinstance(type_, list) else [type_])}
+    if TypeName.NUMBER in names:
+        names.add(TypeName.INTEGER)
+    return names
 
 
 @dataclass
@@ -2077,27 +2089,27 @@ class JSONSchemaProvider(BaseProvider):
         type-conflict checks (``_merge_schemas`` propagates the type
         from the typed side).
         """
-        schema_map = {
-            k: list(v) for k, v in itertools.groupby(sorted(schemas, key=type_getter), type_getter)
-        }
+        schemas = list(schemas)
         # Untyped schemas are compatible with any type — don’t count as a conflict
-        schema_map.pop(_NO_TYPE, None)
-        if len(schema_map) > 1:
-            raise UnsatisfiableConstraintsError(
-                f"Cannot satisfy allOf multiple types: {set(schema_map.keys())}"
-            )
+        typed = [_type_names(member["type"]) for member in schemas if "type" in member]
+        if typed:
+            allowed = set.intersection(*typed)
+            if not allowed:
+                raise UnsatisfiableConstraintsError(
+                    "Cannot satisfy allOf multiple types: "
+                    f"{[member['type'] for member in schemas if 'type' in member]}"
+                )
+            # every member allows this type, so narrow them all to it
+            chosen = self.generator.random_element(sorted(allowed))
+            schemas = [
+                {**member, "type": chosen.value} if "type" in member else member
+                for member in schemas
+            ]
         schema = compound_schema(schemas)
         return self._from_schema(schema)
 
     def _random_type_method(self) -> tuple[TypeName, Callable]:
-        types = BASIC_TYPES if self.context._depth < self.context.max_depth else FLAT_TYPES
-        type_ = self.generator.random_element(types)
-        generator = getattr(self, self.BASE_METHOD_MAP[type_])
-        if type_ in NESTED_TYPES:
-            # TODO: I think in some cases we're double descending here
-            # (i.e. the caller of `_random_type_method` already descended)
-            generator = self.descend_into(generator)
-        return type_, generator
+        return self._random_type_method_excluding(set())
 
     def jsonschema_any(self) -> JsonT:
         """We should generate a random element of any type. No restrictions."""
@@ -2105,29 +2117,30 @@ class JSONSchemaProvider(BaseProvider):
         return generator()
 
     def _random_type_method_excluding(
-        self, exclude_type: TypeName | None
+        self, exclude_types: set[TypeName]
     ) -> tuple[TypeName, Callable]:
         """
-        Pick a random type and its generator, excluding *exclude_type*.
+        Pick a random type and its generator, excluding *exclude_types*.
 
         In JSON Schema ``integer`` is a subtype of ``number``, so excluding
-        ``number`` also excludes ``integer`` (an integer would still validate
-        against ``{"type": "number"}``).
+        either excludes both: an integer validates against
+        ``{"type": "number"}``, and a whole-number float against
+        ``{"type": "integer"}``.
         """
         types = BASIC_TYPES if self.context._depth < self.context.max_depth else FLAT_TYPES
-        if exclude_type is not None:
-            exclude = {exclude_type}
-            # integer is a subtype of number in JSON Schema:
-            # an integer validates against {type: "number"}, and a
-            # whole-number float validates against {type: "integer"}.
-            if exclude_type in (TypeName.NUMBER, TypeName.INTEGER):
-                exclude.update({TypeName.NUMBER, TypeName.INTEGER})
-            types = types - exclude
+        exclude = set(exclude_types)
+        if exclude & {TypeName.NUMBER, TypeName.INTEGER}:
+            exclude.update({TypeName.NUMBER, TypeName.INTEGER})
+        types = types - exclude
         if not types:
-            raise NoExampleFoundError(f"No alternative types available (excluding {exclude_type}).")
+            raise NoExampleFoundError(
+                f"No alternative types available (excluding {exclude_types})."
+            )
         type_ = self.generator.random_element(types)
         generator = getattr(self, self.BASE_METHOD_MAP[type_])
         if type_ in NESTED_TYPES:
+            # TODO: I think in some cases we're double descending here
+            # (i.e. the caller of `_random_type_method` already descended)
             generator = self.descend_into(generator)
         return type_, generator
 
@@ -2163,8 +2176,7 @@ class JSONSchemaProvider(BaseProvider):
                 return False
             return True
 
-        not_type_str = schema.get("type") if isinstance(schema, dict) else None
-        not_type = TypeName(not_type_str) if not_type_str is not None else None
+        not_types = _type_names(schema.get("type") if isinstance(schema, dict) else None)
 
         # If schema has a type, bias strongly toward a different type.
         # ~85% of the time pick a different type (guaranteed success).
@@ -2172,7 +2184,7 @@ class JSONSchemaProvider(BaseProvider):
         _SAME_TYPE_CHANCE = 15  # percent
         _QUICK_TRIES = 20
 
-        if not_type is not None:
+        if not_types:
             try_same_type = self.generator.random_int(1, 100) <= _SAME_TYPE_CHANCE
         else:
             # No type in schema — can't bias, just generate and reject
@@ -2180,8 +2192,8 @@ class JSONSchemaProvider(BaseProvider):
 
         if try_same_type:
             type_, generator = self._random_type_method()
-            same_type = not_type is not None and (
-                type_ == not_type or {not_type, type_} <= {TypeName.NUMBER, TypeName.INTEGER}
+            same_type = type_ in not_types or (
+                type_ is TypeName.NUMBER and TypeName.INTEGER in not_types
             )
             if same_type:
                 # Quick search: try a small number of attempts
@@ -2190,7 +2202,7 @@ class JSONSchemaProvider(BaseProvider):
                     if not is_valid(example):
                         return example
                 # Quick search failed — fall back to a different type
-            elif not_type is None:
+            elif not not_types:
                 # Untyped schema — must validate the generated value
                 for _ in range(_QUICK_TRIES):
                     example = generator()
@@ -2215,7 +2227,7 @@ class JSONSchemaProvider(BaseProvider):
                 return generator()
 
         # Pick a type that's different from the NOT schema's type
-        type_, generator = self._random_type_method_excluding(not_type)
+        type_, generator = self._random_type_method_excluding(not_types)
         return generator()
 
     def _get_collection_max(self, min_: int):
