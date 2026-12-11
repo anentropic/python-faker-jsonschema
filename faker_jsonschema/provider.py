@@ -2618,6 +2618,62 @@ class JSONSchemaProvider(BaseProvider):
     #: Attempts at an object before giving up on its property-count bounds.
     _OBJECT_ATTEMPTS: Final = 20
 
+    def _choose_optional_keys(
+        self,
+        base: set[str],
+        candidates: list[str],
+        target: int,
+        minimum: int,
+        maximum: int,
+        dependent_required: dict[str, list[str]],
+    ) -> frozenset[str]:
+        """
+        Pick optional keys, with everything ``dependentRequired`` brings, up to *target* keys.
+
+        *base* is the required keys' closure. Keys are picked one at a time, at
+        random among those whose closure, added to the keys chosen so far, stays
+        within *maximum* and still leaves a way to reach the target. So a
+        trigger whose dependents can't fit is never picked. If the target can't
+        be reached exactly, aim for *minimum* instead; if that can't be reached
+        either, pick nothing and leave the error to the final checks.
+
+        Returns the chosen keys, *base* included.
+        """
+        budget = self.context.max_search
+        dead_ends: set[tuple[frozenset[str], int]] = set()
+
+        def grow(keys: frozenset[str], key: str) -> frozenset[str]:
+            return frozenset(_dependent_closure(keys | {key}, dependent_required))
+
+        def can_reach(keys: frozenset[str], low: int) -> bool:
+            nonlocal budget
+            if len(keys) > maximum:
+                return False
+            if len(keys) >= low:
+                return True
+            if (keys, low) in dead_ends:
+                return False
+            if budget <= 0:
+                # out of lookahead: let the final checks and retries decide
+                return True
+            budget -= 1
+            if any(can_reach(grow(keys, k), low) for k in candidates if k not in keys):
+                return True
+            dead_ends.add((keys, low))
+            return False
+
+        chosen = frozenset(base)
+        low = target if can_reach(chosen, target) else minimum
+        if not can_reach(chosen, low):
+            return chosen
+        while len(chosen) < low:
+            options = [grown for k in candidates if k not in chosen for grown in [grow(chosen, k)]]
+            options = [grown for grown in options if can_reach(grown, low)]
+            if not options:
+                break
+            chosen = options[self.generator.random_int(0, len(options) - 1)]
+        return chosen
+
     def _jsonschema_object_once(
         self,
         properties: dict[str, SchemaT] | None = None,
@@ -2721,14 +2777,27 @@ class JSONSchemaProvider(BaseProvider):
             _max_gen = min(len(properties), max_properties) - len(generated)
             if _max_gen >= min_needed:
                 _count = self.generator.random_int(min_needed, _max_gen)
-                non_required_attrs = properties.keys() - required_set
-                if non_required_attrs:
+                # properties order, not set order, so a seed gives the same object
+                # whatever the hash seed
+                non_required_attrs = [k for k in properties if k not in required_set]
+                if non_required_attrs and dependent_required:
+                    chosen = self._choose_optional_keys(
+                        base=_dependent_closure(generated, dependent_required),
+                        candidates=non_required_attrs,
+                        target=len(generated) + _count,
+                        minimum=min_properties,
+                        maximum=max_properties,
+                        dependent_required=dependent_required,
+                    )
+                    to_generate = [k for k in properties if k in chosen and k not in generated]
+                    to_generate += sorted(chosen - properties.keys() - generated.keys())
+                    generate_values(to_generate, tolerant=True)
+                elif non_required_attrs:
                     sampled_non_required = self.generator.random_sample(
-                        tuple(non_required_attrs),
+                        non_required_attrs,
                         length=_count,
                     )
                     generate_values(sampled_non_required, tolerant=True)
-                    min_needed = max(0, min_needed - len(sampled_non_required))
 
         # generate patternProperties entries
         if pattern_properties and len(generated) < max_properties:
