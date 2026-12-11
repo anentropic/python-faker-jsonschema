@@ -1601,6 +1601,25 @@ class JSONSchemaProvider(BaseProvider):
             return None
         return [lo + i * step for i in range(int(count))]
 
+    def _sample_unique_integers(
+        self, schema: SchemaT, count: int, existing: list[JsonT]
+    ) -> list[int] | None:
+        """
+        Sample *count* unique integers for *schema*, avoiding *existing* values.
+
+        A fast path for ``uniqueItems`` over a bounded integer schema.
+        Returns ``None`` when it does not apply (not an integer schema,
+        nullable, a missing bound, or too few values left), so the caller
+        falls back to generating items one by one.
+        """
+        if schema.get("type") != "integer" or schema.get("nullable", False):
+            return None
+        bounds = self._decode_integer_bounds(schema)
+        if bounds is None:
+            return None
+        used = {JsonVal(v) for v in existing}
+        return self._sample_unique_from_integer_range(*bounds, count, used)
+
     def _sample_unique_from_integer_range(
         self,
         lo: int,
@@ -2320,32 +2339,10 @@ class JSONSchemaProvider(BaseProvider):
                 available = [v for v in contains_domain if JsonVal(v) not in used]
                 take = min(n_contains_target, len(available))
                 contains_items = self.generator.random_sample(available, length=take)
-            elif (
-                unique_items
-                and contains is not None
-                and contains.get("type") == "integer"
-                and not contains.get("nullable", False)
+            elif unique_items and (
+                sampled := self._sample_unique_integers(contains, n_contains_target, generated)
             ):
-                # Large bounded integer contains schema: partial Fisher-Yates
-                bounds = self._decode_integer_bounds(contains)
-                sampled: list[int] | None = None
-                if bounds is not None:
-                    used = {JsonVal(v) for v in generated}
-                    sampled = self._sample_unique_from_integer_range(
-                        *bounds, n_contains_target, used
-                    )
-                if sampled is not None:
-                    contains_items = sampled
-                else:
-                    # Fisher-Yates unavailable (unbounded or domain too small);
-                    # fall back to retry-based generation.
-                    for _ in range(n_contains_target * 3):
-                        item = self.descend_into(self._from_schema)(contains)
-                        if unique_items and (item in generated or item in contains_items):
-                            continue
-                        contains_items.append(item)
-                        if len(contains_items) >= n_contains_target:
-                            break
+                contains_items = sampled
             else:
                 for _ in range(n_contains_target * 3):  # retries for uniqueItems
                     item = self.descend_into(self._from_schema)(contains)
@@ -2417,18 +2414,14 @@ class JSONSchemaProvider(BaseProvider):
                     remaining = self.generator.random_sample(available, length=take)
             elif (
                 unique_items
-                and remaining_schema.get("type") == "integer"
-                and not remaining_schema.get("nullable", False)
+                and _contains_budget is None
+                and (
+                    sampled := self._sample_unique_integers(
+                        remaining_schema, remaining_count, generated + contains_items
+                    )
+                )
             ):
-                # Large bounded integer range: partial Fisher-Yates — O(count)
-                # time/space without materialising the full domain list.
-                bounds = self._decode_integer_bounds(remaining_schema)
-                if bounds is not None:
-                    used = {JsonVal(v) for v in generated + contains_items}
-                    sampled = self._sample_unique_from_integer_range(*bounds, remaining_count, used)
-                    remaining = sampled if sampled is not None else []
-                else:
-                    remaining = []
+                remaining = sampled
             else:
 
                 def _gen_from_schema():
