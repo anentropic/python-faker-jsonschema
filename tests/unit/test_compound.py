@@ -640,7 +640,7 @@ def test_anyof_member_with_type_list(faker, repeats_for_slow):
 
 
 def test_allof_member_with_type_list(faker, repeats_for_slow):
-    """allOf narrows a type list to the types every member allows."""
+    """An allOf narrows a type list to the types every member allows."""
     schema = {"allOf": [{"type": ["string", "null"]}, {"type": "string", "minLength": 3}]}
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
