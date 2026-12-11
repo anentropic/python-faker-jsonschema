@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import itertools
 import json
@@ -1585,6 +1586,16 @@ class JSONSchemaProvider(BaseProvider):
                     if accept_item(dup_item):
                         duplicates.append(dup_item)
             items.extend(duplicates)
+            # duplicates the contains budget turned away leave a gap: fill it
+            for _ in range(max(count - len(items), 0) * retry_factor):
+                if len(items) >= count:
+                    break
+                try:
+                    item = generate_item()
+                except UnsatisfiableConstraintsError:
+                    break
+                if accept_item(item):
+                    items.append(item)
 
         return items
 
@@ -2499,6 +2510,15 @@ class JSONSchemaProvider(BaseProvider):
             else:
 
                 def _gen_from_schema():
+                    if (
+                        contains is not None
+                        and _contains_budget is not None
+                        and _contains_budget <= 0
+                    ):
+                        # maxContains used up: only items that miss contains fit
+                        return self.descend_into(self._from_schema)(
+                            {"allOf": [remaining_schema], "not": contains}
+                        )
                     return self.descend_into(self._from_schema)(remaining_schema)
 
                 remaining = self._generate_remaining_items(
@@ -2998,9 +3018,10 @@ class JSONSchemaProvider(BaseProvider):
         """
         Generate for a schema with ``allOf``/``anyOf``/``oneOf``/``not`` beside other keywords.
 
-        Merge the other keywords with ``allOf`` and one branch of each of
-        ``anyOf``/``oneOf``, generate from that, and keep a value only if it
-        validates against the whole schema (which is how ``not`` and
+        Merge the other keywords with ``allOf``, one branch of each of
+        ``anyOf``/``oneOf`` and, where possible, the negation of one of the
+        ``not`` schema's keywords; generate from that, and keep a value only
+        if it validates against the whole schema (which is how ``not`` and
         ``oneOf``'s "exactly one" are enforced).
         """
         base = {key: val for key, val in schema.items() if key not in applicators}
@@ -3014,6 +3035,13 @@ class JSONSchemaProvider(BaseProvider):
                     if key in schema:
                         branch = self.generator.random_element(schema[key])
                         candidate_schema = _merge_schemas(candidate_schema, branch)
+                if isinstance(schema.get("not"), dict):
+                    # aim at a value that violates one of the not-schema's keywords
+                    negations = _negation_alternatives(schema["not"], typed=False)
+                    if negations:
+                        with contextlib.suppress(UnsatisfiableConstraintsError):
+                            negation = self.generator.random_element(negations)
+                            candidate_schema = _merge_schemas(candidate_schema, negation)
                 value = self._from_schema(candidate_schema)
             except (NoExampleFoundError, UnsatisfiableConstraintsError) as error:
                 last_error = error
