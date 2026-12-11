@@ -1,17 +1,18 @@
 """Tests for Context, depth limiting, and context lifecycle."""
 
 import pytest
+from jsonschema import validate
 
-from faker_jsonschema.provider import JSONSchemaProvider
+from faker_jsonschema.provider import UnsatisfiableConstraintsError
 
 
-@pytest.fixture()
-def provider(faker):
-    """Get the JSONSchemaProvider instance from the faker."""
-    for p in faker.providers:
-        if isinstance(p, JSONSchemaProvider):
-            return p
-    pytest.fail("JSONSchemaProvider not found")
+def _nesting_depth(value) -> int:
+    """Containers count one level each: ``1`` is 0, ``[1]`` is 1, ``{"a": [1]}`` is 2."""
+    if isinstance(value, dict):
+        return 1 + max((_nesting_depth(v) for v in value.values()), default=0)
+    if isinstance(value, list):
+        return 1 + max((_nesting_depth(v) for v in value), default=0)
+    return 0
 
 
 # ── Context lifecycle ────────────────────────────────────────────────
@@ -26,9 +27,7 @@ def test_context_reset_after_from_schema(faker, provider):
 def test_context_lazy_init_on_direct_method_call(faker, provider):
     """Calling a type method directly lazily inits context via property."""
     provider._context = None
-    _ = faker.jsonschema_string()
-    # after the call the context was lazily created (and may be reset)
-    # the important thing is it didn't crash
+    assert isinstance(faker.jsonschema_string(), str)
 
 
 def test_context_lazy_init_property(provider):
@@ -46,32 +45,18 @@ def test_context_lazy_init_property(provider):
 # ── Depth limiting ───────────────────────────────────────────────────
 
 
-def test_from_schema_max_depth_limits_nesting(faker, repeats_for_slow):
-    """max_depth=2 should prevent deep nesting — result should still be valid."""
-    schema = {
-        "type": "object",
-        "properties": {
-            "child": {
-                "type": "object",
-                "properties": {
-                    "grandchild": {
-                        "type": "object",
-                        "properties": {
-                            "value": {"type": "string"},
-                        },
-                    },
-                },
-            },
-        },
-    }
-    for _ in range(repeats_for_slow):
-        result = faker.from_jsonschema(schema, max_depth=2)
-        assert isinstance(result, dict)
+@pytest.mark.parametrize("max_depth", [1, 2, 3])
+def test_from_schema_max_depth_limits_nesting(faker, repeats_for_slow, max_depth):
+    """Any-typed values never nest deeper than max_depth."""
+    schema = {"type": "object", "properties": {"child": {}}, "required": ["child"]}
+    for _ in range(repeats_for_slow * 5):
+        result = faker.from_jsonschema(schema, max_depth=max_depth, default_collection_max=4)
+        assert _nesting_depth(result) <= max_depth
+        validate(result, schema)
 
 
 def test_from_schema_max_depth_1_flat_types(faker, repeats_for_slow):
-    """max_depth=1 should heavily favor flat types in generated content."""
-    # With a low max_depth, any-typed values should mostly be flat
+    """At max_depth=1, any-typed property values are flat types."""
     schema = {
         "type": "object",
         "properties": {
@@ -84,10 +69,8 @@ def test_from_schema_max_depth_1_flat_types(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema, max_depth=1)
-        assert isinstance(result, dict)
-        assert "a" in result
-        assert "b" in result
-        assert "c" in result
+        validate(result, schema)
+        assert not any(isinstance(v, (dict, list)) for v in result.values())
 
 
 def test_from_schema_deeply_nested_terminates(faker):
@@ -124,7 +107,7 @@ def test_from_schema_deeply_nested_terminates(faker):
         },
     }
     result = faker.from_jsonschema(schema)
-    assert isinstance(result, dict)
+    validate(result, schema)
 
 
 # ── default_collection_max ───────────────────────────────────────────
@@ -139,7 +122,7 @@ def test_default_collection_max(faker, repeats_for_slow):
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema, default_collection_max=5)
         assert isinstance(result, list)
-        assert len(result) <= 10  # some headroom but bounded
+        assert len(result) <= 5
 
 
 def test_default_collection_max_objects(faker, repeats_for_slow):
@@ -150,15 +133,14 @@ def test_default_collection_max_objects(faker, repeats_for_slow):
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema, default_collection_max=3)
         assert isinstance(result, dict)
-        # can't be too strict but should be bounded
-        assert len(result) <= 10
+        assert len(result) <= 3
 
 
 # ── max_search ───────────────────────────────────────────────────────
 
 
 def test_max_search_parameter(faker):
-    """max_search is configurable via from_schema context."""
-    # Just verify it doesn't crash and respects the parameter
-    result = faker.from_jsonschema({"type": "string"}, max_search=10)
-    assert isinstance(result, str)
+    """max_search, passed to from_jsonschema, bounds the search for a matching value."""
+    schema = {"type": "string", "pattern": "^a$", "minLength": 3}
+    with pytest.raises(UnsatisfiableConstraintsError, match="after 10 attempts"):
+        faker.from_jsonschema(schema, max_search=10)

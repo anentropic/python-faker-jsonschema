@@ -255,4 +255,4 @@ def test_multiple_of_float_negative_range(faker, repeats_for_fast):
     for _ in range(repeats_for_fast):
         result = faker.jsonschema_number(minimum=-10.0, maximum=-1.0, multiple_of=2.5)
         assert isinstance(result, float)
-        assert -10.0 <= result <= -1.0
+        assert result in (-10.0, -7.5, -5.0, -2.5)

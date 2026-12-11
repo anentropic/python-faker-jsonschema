@@ -381,22 +381,6 @@ def test_jsonschema_object_pattern_properties_with_properties(faker, repeats_for
 
 def test_jsonschema_object_dependent_required(faker, repeats_for_slow):
     """dependentRequired: presence of trigger guarantees dependent keys."""
-    for _ in range(repeats_for_slow):
-        result = faker.jsonschema_object(
-            properties={
-                "credit_card": {"type": "string"},
-                "billing_address": {"type": "string"},
-                "phone": {"type": "string"},
-            },
-            required=["credit_card"],
-            dependent_required={
-                "credit_card": ["billing_address"],
-            },
-            additional_properties=False,
-        )
-        assert "credit_card" in result
-        assert "billing_address" in result
-
     schema = {
         "type": "object",
         "properties": {
@@ -410,7 +394,16 @@ def test_jsonschema_object_dependent_required(faker, repeats_for_slow):
         },
         "additionalProperties": False,
     }
-    validate(result, schema)
+    for _ in range(repeats_for_slow):
+        result = faker.jsonschema_object(
+            properties=schema["properties"],
+            required=schema["required"],
+            dependent_required=schema["dependentRequired"],
+            additional_properties=False,
+        )
+        assert "credit_card" in result
+        assert "billing_address" in result
+        validate(result, schema)
 
 
 def test_jsonschema_object_dependent_required_trigger_absent(faker, repeats_for_slow):
@@ -504,8 +497,8 @@ def test_jsonschema_object_if_then_else_via_from_schema(faker, repeats_for_slow)
     """
     if/then/else at schema level via from_schema.
 
-    Uses structurally different then/else branches so we can verify
-    the correct branch is applied.
+    Uses structurally different then/else branches, so each result shows
+    which branch it took, and that it is the one the ``if`` selects.
     """
     schema = {
         "type": "object",
@@ -532,16 +525,20 @@ def test_jsonschema_object_if_then_else_via_from_schema(faker, repeats_for_slow)
     saw_else = False
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "street_address" in result
         assert "country" in result
-        # Check which branch was applied
-        if "state" in result or "zip_code" in result:
+        then_keys = {"state", "zip_code"} & result.keys()
+        else_keys = {"province", "postal_code"} & result.keys()
+        if result["country"] == "United States of America":
             saw_then = True
-        if "province" in result or "postal_code" in result:
+            assert not else_keys, result
+        else:
             saw_else = True
-    # Over 10 iterations we should see at least one branch applied
-    assert saw_then or saw_else, "Neither then nor else branch was ever applied"
+            assert not then_keys, result
+    assert saw_then, "then-branch was never observed"
+    assert saw_else, "else-branch was never observed"
 
 
 def test_if_then_only(faker, repeats_for_slow):
@@ -555,6 +552,7 @@ def test_if_then_only(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "x" in result
 
@@ -570,6 +568,7 @@ def test_if_else_only(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "x" in result
 
@@ -666,6 +665,7 @@ def test_from_schema_allof_objects(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "id" in result
         assert "name" in result
@@ -686,6 +686,7 @@ def test_from_schema_pattern_properties(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         for key in result:
             assert re.search("^S_", key), f"Key {key!r} should match pattern ^S_"
@@ -709,6 +710,7 @@ def test_anyof_multiple_types_including_objects(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, (dict, str))
         if isinstance(result, dict):
             assert "x" in result
@@ -732,6 +734,7 @@ def test_allof_two_object_schemas(faker, repeats_for_slow):
     }
     for _ in range(repeats_for_slow):
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
         assert "a" in result
         assert "b" in result
@@ -862,6 +865,7 @@ class TestObjectEdgeCases:
         }
         # Default max_depth=5, so this 6-level schema should still terminate
         result = faker.from_jsonschema(schema)
+        validate(result, schema)
         assert isinstance(result, dict)
 
     def test_object_additional_properties_schema_with_constraints(self, faker, repeats_for_slow):
