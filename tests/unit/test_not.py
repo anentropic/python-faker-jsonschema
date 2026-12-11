@@ -111,3 +111,10 @@ class TestNotTermination:
             result = faker.from_jsonschema(schema)
             assert result is not None
             validate(result, schema)
+
+
+def test_not_type_list(faker, repeats_for_slow):
+    """``not`` with a list of types excludes all of them."""
+    schema = {"not": {"type": ["string", "null"]}}
+    for _ in range(repeats_for_slow * 5):
+        validate(faker.from_jsonschema(schema), schema)
