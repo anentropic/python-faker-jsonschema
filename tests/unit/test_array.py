@@ -761,3 +761,16 @@ def test_array_reproducible_under_faker_seed():
         return [fake.from_jsonschema(schema) for _ in range(5)]
 
     assert generate(99) == generate(99)
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        {"type": "string", "pattern": "^a$", "minLength": 3},
+        {"$ref": "#/$defs/missing"},
+    ],
+)
+def test_array_unsatisfiable_items_with_min_items_raises(faker, items):
+    """When no item can be generated, minItems can't be met: raise, don't return []."""
+    with pytest.raises(UnsatisfiableConstraintsError):
+        faker.from_jsonschema({"type": "array", "items": items, "minItems": 2})
