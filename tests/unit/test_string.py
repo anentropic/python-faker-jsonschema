@@ -904,6 +904,13 @@ class TestPatternSemantics:
 
         assert generate(1234) == generate(1234)
 
+    def test_unsupported_pattern_error_names_the_pattern(self, faker):
+        """The error for a Python-only construct shows the offending pattern."""
+        import js_regex
+
+        with pytest.raises(js_regex.NotJavascriptRegex, match=r"pattern='\(\?i:a\)b'"):
+            faker.jsonschema_string(pattern="(?i:a)b")
+
     def test_works_inside_a_hypothesis_test(self, faker):
         """Generating a pattern string must not depend on running outside Hypothesis."""
         from hypothesis import given, settings
