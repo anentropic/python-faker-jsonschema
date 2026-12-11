@@ -1,6 +1,4 @@
-import contextlib
 import datetime
-import inspect
 import itertools
 import json
 import math
@@ -365,6 +363,8 @@ def _merge_const_and_enum_keywords(left: SchemaT, right: SchemaT, merged: Schema
 
 
 def _merge_schemas(left: SchemaT, right: SchemaT) -> SchemaT:
+    left = _normalize_draft04_exclusive_bounds(left)
+    right = _normalize_draft04_exclusive_bounds(right)
     left_type = left.get("type")
     right_type = right.get("type")
     handled_attrs: set[str] = set()
@@ -409,8 +409,6 @@ def _merge_schemas(left: SchemaT, right: SchemaT) -> SchemaT:
 _numeric_attr_merge_funcs = {
     "minimum": max,
     "maximum": min,
-    "exclusiveMin": operator.or_,
-    "exclusiveMax": operator.or_,
     "exclusiveMinimum": max,
     "exclusiveMaximum": min,
     "multipleOf": _resolve_multiple_of,
@@ -474,42 +472,81 @@ def compound_schema(schemas: Iterable[SchemaT]) -> SchemaT:
     return reduce(_merge_schemas, schemas)
 
 
-def kwargs_from_schema_factory(method):
-    arg_names = inspect.getfullargspec(method).args
-    snake_case = r"_([a-z])"
+_NUMERIC_KEYWORDS: Final = {
+    "minimum": "minimum",
+    "maximum": "maximum",
+    "exclusiveMinimum": "exclusive_minimum",
+    "exclusiveMaximum": "exclusive_maximum",
+    "multipleOf": "multiple_of",
+}
 
-    def to_camel_case(match: re.Match) -> str:
-        return f"{match.groups()[0].upper()}"
+#: The JSON Schema keywords each basic type reads, mapped to the keyword
+#: argument of its ``jsonschema_<type>`` method.  Keywords not listed here
+#: are not passed to the generator.
+SCHEMA_KEYWORD_ARGS: Final[dict[TypeName, dict[str, str]]] = {
+    TypeName.STRING: {
+        "minLength": "min_length",
+        "maxLength": "max_length",
+        "pattern": "pattern",
+        "format": "format_",
+        "contentEncoding": "content_encoding",
+        "contentMediaType": "content_media_type",
+    },
+    TypeName.NUMBER: _NUMERIC_KEYWORDS,
+    TypeName.INTEGER: _NUMERIC_KEYWORDS,
+    TypeName.BOOLEAN: {},
+    TypeName.NULL: {},
+    TypeName.ARRAY: {
+        "items": "items",
+        "prefixItems": "prefix_items",
+        "additionalItems": "additional_items",
+        "unevaluatedItems": "unevaluated_items",
+        "contains": "contains",
+        "minContains": "min_contains",
+        "maxContains": "max_contains",
+        "minItems": "min_items",
+        "maxItems": "max_items",
+        "uniqueItems": "unique_items",
+    },
+    TypeName.OBJECT: {
+        "properties": "properties",
+        "patternProperties": "pattern_properties",
+        "propertyNames": "property_names",
+        "required": "required",
+        "additionalProperties": "additional_properties",
+        "unevaluatedProperties": "unevaluated_properties",
+        "minProperties": "min_properties",
+        "maxProperties": "max_properties",
+        "dependentRequired": "dependent_required",
+        "dependentSchemas": "dependent_schemas",
+    },
+}
 
-    getters = {
-        arg: operator.itemgetter(re.sub(snake_case, to_camel_case, arg).rstrip("_"))
-        for arg in arg_names
-        if arg != "self"
-    }
 
-    def kwargs_from_schema(schema: SchemaT) -> dict[str, JsonT]:
-        kwargs = {}
-        for arg, getter in getters.items():
-            with contextlib.suppress(KeyError):
-                kwargs[arg] = getter(schema)
-        return kwargs
+def _normalize_draft04_exclusive_bounds(schema: SchemaT) -> SchemaT:
+    """
+    Rewrite draft-04 boolean ``exclusiveMinimum``/``exclusiveMaximum`` to the numeric form.
 
-    return kwargs_from_schema
-
-
-class JSONSchemaProviderMetaclass(type):
-    def __new__(cls, name, bases, attrs):
-        cls = type.__new__(cls, name, bases, attrs)
-        # attach pre-generated kwargs-from-schema getters to the
-        # `jsonschema_string` etc methods used by
-        # `_jsonschema_basic_type_from_schema`
-        for type_ in BASIC_TYPES:
-            method = getattr(cls, cls.BASE_METHOD_MAP[type_])
-            method.kwargs_from_schema = kwargs_from_schema_factory(method)
-        return cls
+    Draft-04 writes ``{"minimum": 10, "exclusiveMinimum": true}``; draft-06+
+    writes ``{"exclusiveMinimum": 10}``.  ``false`` means the bound is
+    inclusive, so the keyword is dropped.  Returns *schema* unchanged when
+    neither keyword is a boolean.
+    """
+    pairs = (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum"))
+    if not any(isinstance(schema.get(excl), bool) for excl, _ in pairs):
+        return schema
+    schema = dict(schema)
+    for excl, bound in pairs:
+        flag = schema.get(excl)
+        if not isinstance(flag, bool):
+            continue
+        del schema[excl]
+        if flag and bound in schema:
+            schema[excl] = schema.pop(bound)
+    return schema
 
 
-class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
+class JSONSchemaProvider(BaseProvider):
     STRING_FORMATS = {
         # defined in OpenAPI spec:
         # ----------
@@ -1673,9 +1710,10 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         # https://json-schema.org/draft-07/json-schema-validation.html#rfc.section.6.2.1
         # multiple_of must be > 0
 
-        # Draft-06+ numeric exclusiveMinimum/exclusiveMaximum
-        # These take precedence over the draft-04 boolean form.
-        # When both forms are present, use the stricter (tighter) bound.
+        # Numeric exclusiveMinimum/exclusiveMaximum (draft-06+).  Schemas in the
+        # draft-04 boolean form are normalised to this form before they get here;
+        # the `exclusive_min`/`exclusive_max` flags are for direct callers.
+        # When both an inclusive and an exclusive bound are given, use the tighter one.
         if exclusive_minimum is not None and (minimum is None or exclusive_minimum >= minimum):
             minimum = exclusive_minimum
             exclusive_min = True
@@ -2699,7 +2737,8 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
     @nullable_or_enum
     def _jsonschema_basic_type_from_schema(self, schema: SchemaT, type_: TypeName) -> JsonT:
         method = getattr(self, self.BASE_METHOD_MAP[type_])
-        return method(**method.kwargs_from_schema(schema))
+        keyword_args = SCHEMA_KEYWORD_ARGS[type_]
+        return method(**{arg: schema[kw] for kw, arg in keyword_args.items() if kw in schema})
 
     @nullable_or_enum
     def _jsonschema_compound_type_from_schema(self, schema: SchemaT, type_: TypeName) -> JsonT:
@@ -2752,6 +2791,8 @@ class JSONSchemaProvider(BaseProvider, metaclass=JSONSchemaProviderMetaclass):
         # Handle if/then/else by generating for a branch and validating.
         if "if" in schema:
             return self._generate_if_then_else(schema)
+
+        schema = _normalize_draft04_exclusive_bounds(schema)
 
         # Pre-process draft-04 through 2019-09 tuple-form items.
         # When "items" is a list of schemas it acts like "prefixItems" in
