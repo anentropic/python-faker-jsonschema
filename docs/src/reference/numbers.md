@@ -74,7 +74,7 @@ Draft-04 boolean form is also accepted:
 
 **Strategy:** numeric exclusive bounds are converted to an open interval. For floats, a small epsilon is added/subtracted from the limit to stay strictly inside the boundary.
 
-**Limitations:** draft-04 boolean `exclusiveMinimum`/`exclusiveMaximum` are supported, but numeric form (draft-06+) takes precedence when both are present.
+**Limitations:** the draft-04 boolean form is rewritten to the numeric form before generating (`"minimum": 0, "exclusiveMinimum": true` becomes `"exclusiveMinimum": 0`). Validate such schemas with a draft-04 validator: later drafts reject boolean values for these keywords.
 
 ---
 
