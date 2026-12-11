@@ -61,6 +61,10 @@ class UnsatisfiableConstraintsError(ValueError):
     pass
 
 
+class _ObjectRetryError(UnsatisfiableConstraintsError):
+    """One attempt at an object missed its property-count bounds; another may not."""
+
+
 class NotSet(Enum):
     SENTINEL = auto()
 
@@ -309,6 +313,18 @@ def _resolve_dependent_schemas(
         else:
             merged[key] = schema
     return merged
+
+
+def _dependent_closure(keys: Iterable[str], dependent_required: dict[str, list[str]]) -> set[str]:
+    """Return *keys* plus everything ``dependentRequired`` makes them require, transitively."""
+    closure = set(keys)
+    pending = list(closure)
+    while pending:
+        for dep in dependent_required.get(pending.pop(), []):
+            if dep not in closure:
+                closure.add(dep)
+                pending.append(dep)
+    return closure
 
 
 def _json_value_key(value: JsonT) -> str:
@@ -2507,6 +2523,43 @@ class JSONSchemaProvider(BaseProvider):
 
         TODO: readOnly / writeOnly
         """
+        kwargs = {
+            "properties": properties,
+            "pattern_properties": pattern_properties,
+            "property_names": property_names,
+            "required": required,
+            "additional_properties": additional_properties,
+            "unevaluated_properties": unevaluated_properties,
+            "min_properties": min_properties,
+            "max_properties": max_properties,
+            "dependent_required": dependent_required,
+            "dependent_schemas": dependent_schemas,
+        }
+        last_error: _ObjectRetryError | None = None
+        for _ in range(self._OBJECT_ATTEMPTS):
+            try:
+                return self._jsonschema_object_once(**kwargs)
+            except _ObjectRetryError as e:
+                last_error = e
+        raise UnsatisfiableConstraintsError(str(last_error)) from last_error
+
+    #: Attempts at an object before giving up on its property-count bounds.
+    _OBJECT_ATTEMPTS: Final = 20
+
+    def _jsonschema_object_once(
+        self,
+        properties: dict[str, SchemaT] | None = None,
+        pattern_properties: dict[str, SchemaT] | None = None,
+        property_names: SchemaT | None = None,
+        required: list[str] | None = None,
+        additional_properties: bool | SchemaT = True,
+        unevaluated_properties: bool | SchemaT | None = None,
+        min_properties: int = 0,
+        max_properties: int | None = None,
+        dependent_required: dict[str, list[str]] | None = None,
+        dependent_schemas: dict[str, SchemaT] | None = None,
+    ) -> dict[str, JsonT]:
+        """One attempt at :meth:`jsonschema_object`."""
         if min_properties < 0:
             raise ValueError("minProperties must be >= 0")
         if max_properties is not None and min_properties > max_properties:
@@ -2542,7 +2595,14 @@ class JSONSchemaProvider(BaseProvider):
                     f"properties and additionalProperties is false."
                 )
 
-        og_max_properties = max_properties
+        if max_properties is not None and dependent_required:
+            required_closure = _dependent_closure(required or [], dependent_required)
+            if len(required_closure) > max_properties:
+                raise UnsatisfiableConstraintsError(
+                    f"Cannot satisfy maxProperties: {max_properties} when required "
+                    f"properties and their dependentRequired make {len(required_closure)}."
+                )
+        requested_max_properties = max_properties
         properties = properties or {}
         pattern_properties = pattern_properties or {}
         required_set = set(required or [])
@@ -2587,7 +2647,7 @@ class JSONSchemaProvider(BaseProvider):
         if len(generated) <= max_properties:
             min_needed = max(0, min_properties - len(generated))
             _max_gen = min(len(properties), max_properties) - len(generated)
-            if _max_gen > min_needed:
+            if _max_gen >= min_needed:
                 _count = self.generator.random_int(min_needed, _max_gen)
                 non_required_attrs = properties.keys() - required_set
                 if non_required_attrs:
@@ -2646,7 +2706,7 @@ class JSONSchemaProvider(BaseProvider):
         ):
             _remaining = max_properties - len(generated)
             _count = self.generator.random_int(min(min_needed, _remaining), _remaining)
-            if og_max_properties is None:
+            if requested_max_properties is None:
                 # lots of additional_properties just feels weird
                 _surplus = _count - min_needed
                 _surplus = _surplus // 3 if _surplus > 3 else _surplus
@@ -2676,15 +2736,33 @@ class JSONSchemaProvider(BaseProvider):
                 if isinstance(additional_properties, dict):
                     additional_evaluated_keys.add(name)
 
-        # enforce dependentRequired: if a trigger key is present,
-        # all its dependent keys must also be present
+        # enforce dependentRequired: if a trigger key is present, all its
+        # dependent keys must also be present (and theirs, transitively).  An
+        # optional trigger whose dependents don't fit under maxProperties is
+        # dropped instead.
         if dependent_required:
-            for trigger, deps in dependent_required.items():
-                if trigger in generated:
-                    for dep in deps:
-                        if dep not in generated:
-                            schema = _schema_for_key(dep)
-                            generated[dep] = self.descend_into(self._from_schema)(schema)
+            keep = _dependent_closure(required_set, dependent_required)
+            for _ in range(self.context.max_search):
+                changed = False
+                for trigger, deps in dependent_required.items():
+                    if trigger not in generated:
+                        continue
+                    missing = [dep for dep in deps if dep not in generated]
+                    if not missing:
+                        continue
+                    changed = True
+                    too_many = (
+                        requested_max_properties is not None
+                        and len(generated) + len(missing) > requested_max_properties
+                    )
+                    if too_many and trigger not in keep:
+                        del generated[trigger]
+                        continue
+                    for dep in missing:
+                        schema = _schema_for_key(dep)
+                        generated[dep] = self.descend_into(self._from_schema)(schema)
+                if not changed:
+                    break
 
         # enforce dependentSchemas: if a trigger key is present,
         # merge the dependent schema constraints into the result
@@ -2730,9 +2808,14 @@ class JSONSchemaProvider(BaseProvider):
                     generated[k] = self.descend_into(self._from_schema)(unevaluated_properties)
 
         if len(generated) < min_properties:
-            raise UnsatisfiableConstraintsError(
+            raise _ObjectRetryError(
                 "Could not generate enough object properties to satisfy "
                 f"minProperties: {min_properties}."
+            )
+        if requested_max_properties is not None and len(generated) > requested_max_properties:
+            raise _ObjectRetryError(
+                "Could not generate few enough object properties to satisfy "
+                f"maxProperties: {requested_max_properties}."
             )
 
         return generated
