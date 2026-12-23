@@ -16,6 +16,7 @@ from fractions import Fraction
 from functools import partial, reduce, wraps
 from numbers import Number
 from typing import (
+    TYPE_CHECKING,
     Any,
     Final,
     Optional,
@@ -213,7 +214,15 @@ class StringFormat:
             return not (self.length_type is LengthType.UNCONSTRAINED and max_length == 0)
 
 
-class JsonVal(ObjectProxy[JsonT]):
+# wrapt 1.x's ObjectProxy can't be subscripted at run time, so only the type
+# checker sees the parameterised base.
+if TYPE_CHECKING:
+    _JsonProxy = ObjectProxy[JsonT]
+else:
+    _JsonProxy = ObjectProxy
+
+
+class JsonVal(_JsonProxy):
     """Hashable JSON value wrapper -- at last, a dict in a set."""
 
     def __init__(self, val: JsonT):
