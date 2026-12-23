@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 
 [[package]]
@@ -201,6 +201,7 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
     { name = "ty" },
+    { name = "typing-extensions" },
 ]
 docs = [
     { name = "mkdocs" },
@@ -225,6 +226,7 @@ dev = [
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "ruff", specifier = ">=0.13.0" },
     { name = "ty", specifier = ">=1.5.0" },
+    { name = "typing-extensions", specifier = ">=4.12" },
 ]
 docs = [
     { name = "mkdocs", specifier = ">=1.6.0" },
