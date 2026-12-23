@@ -8,7 +8,7 @@ A Faker provider (`JSONSchemaProvider`) that generates fake data conforming to a
 
 - Python ≥3.11, managed with **uv**
 - Faker, jsonschema (validation); Hypothesis for the property-based tests (dev only)
-- Tests: pytest. Lint: ruff. Types: basedpyright. Task runner: just. Pre-commit: **prek** (`prek run --all-files`).
+- Tests: pytest. Lint: ruff. Types: ty. Task runner: just. Pre-commit: **prek** (`prek run --all-files`).
 
 ## Commands
 
@@ -17,7 +17,7 @@ just test          # lint + pytest
 just pytest        # uv run pytest -v -s --pdb
 just lint          # uv run ruff check faker_jsonschema tests
 just format        # uv run ruff format faker_jsonschema tests
-just typecheck     # uv run basedpyright
+just typecheck     # uv run ty check
 ```
 
 Always run `just lint` and `uv run pytest` before committing.

@@ -36,7 +36,7 @@ Run `just` with no arguments to see all available commands.
 | `just pytest` | Run tests with verbose output, drops into pdb on failure |
 | `just lint` | Run ruff linter |
 | `just format` | Auto-format code with ruff |
-| `just typecheck` | Run basedpyright type checker |
+| `just typecheck` | Run the ty type checker |
 | `just shell` | Open an IPython REPL with project dependencies available |
 | `just docs-build` | Build docs with mkdocs (strict mode) |
 | `just docs-serve` | Serve docs locally with live reload (default port 8000) |
@@ -53,7 +53,7 @@ Hooks are defined in `.pre-commit-config.yaml` and run via `prek` in CI. They in
 - Trailing whitespace, EOF fixer, JSON/TOML/YAML checks
 - Ruff lint + format
 - uv lock check
-- basedpyright type checking
+- ty type checking
 - blacken-docs (formats code blocks in docs)
 - detect-secrets
 

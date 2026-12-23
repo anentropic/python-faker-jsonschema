@@ -16,7 +16,7 @@ fake = Faker()
 fake.add_provider(JSONSchemaProvider)
 
 
-def show(label: str, schema: dict | bool, n: int = 5) -> None:
+def show(label: str, schema: dict[str, object] | bool, n: int = 5) -> None:
     print(f"\n### {label}")
     print(f"Schema: {json.dumps(schema) if isinstance(schema, dict) else schema}")
     for i in range(n):

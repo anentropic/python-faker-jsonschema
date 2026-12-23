@@ -12,14 +12,15 @@ candidate against the compiled pattern and retries.
 
 import random
 import string
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-try:
+if TYPE_CHECKING:
+    # typeshed describes these modules under their pre-3.11 names only
+    import sre_constants
+    import sre_parse
+else:
     import re._constants as sre_constants
     import re._parser as sre_parse
-except ImportError:  # pragma: no cover
-    import sre_constants  # type: ignore[no-redef]
-    import sre_parse  # type: ignore[no-redef]
 
 #: Characters to draw from for ``.`` and negated classes.
 _POOL: str = string.ascii_letters + string.digits + string.punctuation + " "

@@ -19,7 +19,6 @@ Source = "https://github.com/anentropic/python-faker-jsonschema"
 
 [dependency-groups]
 dev = [
-    "basedpyright>=1.38.2",
     "flaky>=3.8.1",
     "hypothesis>=6.0.0",
     "ipython>=8.0.0",
@@ -27,6 +26,7 @@ dev = [
     "pdbpp>=0.12.1",
     "pytest>=8.0.0",
     "ruff>=0.13.0",
+    "ty>=1.5.0",
 ]
 docs = [
     "mkdocs>=1.6.0",
@@ -48,24 +48,41 @@ ignore = [
     "D413",  # blank line after last section not required
 ]
 
-[tool.pyright]
-pythonVersion = "3.11"
-typeCheckingMode = "basic"
-# SchemaT = Dict[str, JsonT] is intentionally loose — JSON Schema values are
-# dynamically typed.  The rules below fire on almost every schema dict access
-# and are not fixable without a large TypedDict refactor.
-reportIndexIssue = false
-reportOperatorIssue = false
-reportAttributeAccessIssue = false
-reportOptionalOperand = false
-reportOptionalMemberAccess = false
-reportOptionalSubscript = false
-reportOptionalIterable = false
-reportGeneralTypeIssues = false
-reportArgumentType = false
-reportReturnType = false
-reportAssignmentType = false
-reportCallIssue = false
+[tool.ty.environment]
+# The oldest Python this project supports, so newer APIs don't type-check clean.
+python-version = "3.11"
+
+[tool.ty.src]
+include = ["faker_jsonschema", "js_regex", "scripts", "tests"]
+
+[tool.ty.terminal]
+# Warnings fail the run too, so there is no quiet list to miss.
+error-on-warning = true
+
+# ty's default rules, plus these. All but unused-ignore-comment are off by default.
+[tool.ty.rules]
+missing-override-decorator = "error"
+missing-type-argument = "error"
+non-exhaustive-match = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+redundant-condition-strict = "error"
+dynamic-function-decorator-return = "error"
+unsound-yield = "error"
+unsupported-dynamic-base = "error"
+unused-ignore-comment = "error"
+# SchemaT = Dict[str, JsonT] is intentionally loose: JSON Schema values are
+# dynamically typed. These rules fire on almost every schema dict access and
+# are not fixable without a large TypedDict refactor.
+invalid-argument-type = "ignore"
+invalid-assignment = "ignore"
+invalid-explicit-return = "ignore"
+not-iterable = "ignore"
+not-subscriptable = "ignore"
+no-matching-overload = "ignore"
+unsupported-operator = "ignore"
+missing-union-attribute = "ignore"
 
 [build-system]
 requires = ["hatchling>=1.26.0"]
