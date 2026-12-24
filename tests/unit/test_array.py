@@ -769,7 +769,7 @@ def test_array_reproducible_under_faker_seed():
         "maxItems": 8,
     }
 
-    def generate(seed: int) -> list:
+    def generate(seed: int) -> list[object]:
         fake = Faker()
         fake.add_provider(JSONSchemaProvider)
         fake.seed_instance(seed)

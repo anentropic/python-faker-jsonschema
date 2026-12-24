@@ -13,7 +13,7 @@ shell:
     uv run ipython
 
 typecheck:
-    uv run basedpyright
+    uv run ty check
 
 lint:
     uv run ruff check faker_jsonschema tests

@@ -9,16 +9,19 @@ import re
 import sys
 from base64 import b16encode, b32encode, b64encode
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum, StrEnum, auto
 from fractions import Fraction
 from functools import partial, reduce, wraps
 from numbers import Number
 from typing import (
+    TYPE_CHECKING,
+    Any,
     Final,
     Optional,
     TypeVar,
+    cast,
 )
 from urllib.parse import unquote
 
@@ -28,6 +31,7 @@ from jsonschema import ValidationError, validate
 from wrapt import ObjectProxy
 
 import js_regex
+from faker_jsonschema._compat import override
 from faker_jsonschema._regex import RegexStringGenerator
 
 """
@@ -210,26 +214,38 @@ class StringFormat:
             return not (self.length_type is LengthType.UNCONSTRAINED and max_length == 0)
 
 
-class JsonVal(ObjectProxy):
+# wrapt 1.x's ObjectProxy can't be subscripted at run time, so only the type
+# checker sees the parameterised base.
+if TYPE_CHECKING:
+    _JsonProxy = ObjectProxy[JsonT]
+else:
+    _JsonProxy = ObjectProxy
+
+
+class JsonVal(_JsonProxy):
     """Hashable JSON value wrapper -- at last, a dict in a set."""
 
     def __init__(self, val: JsonT):
         super().__init__(val)
         self._self_key = _json_value_key(val)
 
+    @override
     def __hash__(self) -> int:
         return hash(self._self_key)
 
+    @override
     def __eq__(self, other: object) -> bool:
         if isinstance(other, JsonVal):
             return self._self_key == other._self_key
         return self._self_key == _json_value_key(other)
 
+    @override
     def __ne__(self, other: object) -> bool:
         return not self == other
 
 
 EnumVal = TypeVar("EnumVal", bound=JsonT)
+_F = TypeVar("_F", bound=Callable[..., Any])
 
 
 class JsonEnum(frozenset[JsonVal]):
@@ -237,7 +253,7 @@ class JsonEnum(frozenset[JsonVal]):
         return super().__new__(cls, (JsonVal(val) for val in values))
 
 
-def nullable_or_enum(f):
+def nullable_or_enum(f: _F) -> _F:
     """
     Intercept `nullable` and `enum` before type-specific logic.
 
@@ -254,7 +270,7 @@ def nullable_or_enum(f):
             return self.jsonschema_enum(JsonEnum(schema["enum"]))
         return f(self, schema, *args, **kwargs)
 
-    return wrapped
+    return cast("_F", wrapped)
 
 
 @dataclass
@@ -265,11 +281,7 @@ class Context:
     default_collection_max: Final[int] = 50
     default_property_schema = {"type": "string", "format": "user_name"}
     _root_schema: SchemaT | None = None
-    _ref_stack: list = None  # type: ignore[assignment]
-
-    def __post_init__(self):
-        if self._ref_stack is None:
-            self._ref_stack = []
+    _ref_stack: list[str] = field(default_factory=list[str])
 
 
 L = TypeVar("L", bound=JsonT)
@@ -1431,7 +1443,7 @@ class JSONSchemaProvider(BaseProvider):
                         min_length=min_length,
                         max_length=max_length if max_length is not None else 255,
                     )
-                elif format_type.length_type is LengthType.UNCONSTRAINED:
+                else:  # LengthType.UNCONSTRAINED
                     try:
                         return search(method)
                     except NoExampleFoundError as e:
@@ -2138,7 +2150,7 @@ class JSONSchemaProvider(BaseProvider):
         schema = compound_schema(schemas)
         return self._from_schema(schema)
 
-    def _random_type_method(self) -> tuple[TypeName, Callable]:
+    def _random_type_method(self) -> tuple[TypeName, Callable[[], JsonT]]:
         return self._random_type_method_excluding(set())
 
     def jsonschema_any(self) -> JsonT:
@@ -2148,7 +2160,7 @@ class JSONSchemaProvider(BaseProvider):
 
     def _random_type_method_excluding(
         self, exclude_types: set[TypeName]
-    ) -> tuple[TypeName, Callable]:
+    ) -> tuple[TypeName, Callable[[], JsonT]]:
         """
         Pick a random type and its generator, excluding *exclude_types*.
 
@@ -2174,7 +2186,7 @@ class JSONSchemaProvider(BaseProvider):
             generator = self.descend_into(generator)
         return type_, generator
 
-    def jsonschema_not(self, schema: SchemaT) -> JsonT:
+    def jsonschema_not(self, schema: bool | SchemaT) -> JsonT:
         """
         Generate a random value that does NOT validate against *schema*.
 
@@ -2268,7 +2280,7 @@ class JSONSchemaProvider(BaseProvider):
 
     def jsonschema_array(
         self,
-        items: SchemaT | None = None,
+        items: bool | SchemaT | None = None,
         prefix_items: list[SchemaT] | None = None,
         additional_items: bool | SchemaT | None = None,
         unevaluated_items: bool | SchemaT | None = None,
@@ -2316,9 +2328,7 @@ class JSONSchemaProvider(BaseProvider):
             elif isinstance(additional_items, dict):
                 remaining_schema = additional_items
             else:
-                remaining_schema = None  # True means any schema
-                if additional_items is True:
-                    remaining_schema = {}
+                remaining_schema = {}  # True means any schema
         elif items is not None:
             # Standard homogeneous array
             if items is False:
@@ -2563,7 +2573,7 @@ class JSONSchemaProvider(BaseProvider):
                 evaluated_up_to = len(generated)  # items covered everything
             if unevaluated_items is False:
                 generated = generated[:evaluated_up_to]
-            elif isinstance(unevaluated_items, dict):
+            else:
                 for i in range(evaluated_up_to, len(generated)):
                     generated[i] = self.descend_into(self._from_schema)(unevaluated_items)
 
@@ -2977,7 +2987,7 @@ class JSONSchemaProvider(BaseProvider):
         # NOTE: `nullable_or_enum` needs the schema arg
         return self.jsonschema_any()
 
-    def _from_schema(self, schema: SchemaT):
+    def _from_schema(self, schema: bool | SchemaT):
         """
         Generate from schema (internal recursive entry point).
 
@@ -3302,7 +3312,7 @@ class JSONSchemaProvider(BaseProvider):
     def context(self, context: Context):
         self._context = context
 
-    def from_jsonschema(self, schema: SchemaT, **context):
+    def from_jsonschema(self, schema: bool | SchemaT, **context):
         self._context = Context(**context)
         # Store root schema for $ref resolution
         if isinstance(schema, dict):

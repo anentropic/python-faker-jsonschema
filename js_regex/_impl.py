@@ -1,15 +1,17 @@
 """The implementation of the js-regex library."""
 
 import re
+from typing import TYPE_CHECKING
 
-try:
+if TYPE_CHECKING:
+    # typeshed describes these modules under their pre-3.11 names only
+    import sre_compile
+    import sre_constants
+    import sre_parse
+else:
     import re._compiler as sre_compile
     import re._constants as sre_constants
     import re._parser as sre_parse
-except ImportError:
-    import sre_compile  # type: ignore[no-redef]
-    import sre_constants  # type: ignore[no-redef]
-    import sre_parse  # type: ignore[no-redef]
 
 from collections.abc import Iterable
 from copy import deepcopy
@@ -44,7 +46,7 @@ SubElementT = sre_parse.SubPattern | ElementT
 
 def ast_sub_in(subpattern: SubPatternT, target: SubNodeT, replacements: list[SubNodeT]) -> None:
     """in-place substitution for an IN clause member (i.e. character class)."""
-    for i, el in enumerate(cast("Iterable", subpattern)):
+    for i, el in enumerate(cast("Iterable[object]", subpattern)):
         if isinstance(el, tuple) and el[0] is sre_constants.IN:
             assert isinstance(subpattern, sre_parse.SubPattern)
             in_list = el[1]
@@ -59,7 +61,7 @@ def ast_sub_in(subpattern: SubPatternT, target: SubNodeT, replacements: list[Sub
 
 def ast_sub_el(subpattern: SubPatternT, target: SubElementT, replacement: SubElementT) -> None:
     """in-place substitution for a single SubPattern member."""
-    for i, el in enumerate(cast("Iterable", subpattern)):
+    for i, el in enumerate(cast("Iterable[object]", subpattern)):
         if el == target:
             cast("sre_parse.SubPattern", subpattern)[i] = cast("ElementT", replacement)
         elif isinstance(el, (list, tuple, sre_parse.SubPattern)):
@@ -118,9 +120,9 @@ def _prepare_and_parse(pattern: str, flags: int = 0) -> sre_parse.SubPattern:
         # type: (sre_constants._NamedIntConstant, Any) -> sre_constants._NamedIntConstant
         return self
 
-    sre_constants._NamedIntConstant.__deepcopy__ = _monkeypatch  # type: ignore
+    sre_constants._NamedIntConstant.__deepcopy__ = _monkeypatch  # ty: ignore[missing-attribute] -- patched for this deepcopy only
     parsed = deepcopy(parsed)
-    del sre_constants._NamedIntConstant.__deepcopy__  # type: ignore
+    del sre_constants._NamedIntConstant.__deepcopy__  # ty: ignore[missing-attribute] -- see above
 
     # replace character class shortcuts (Unicode in Python) with the
     # corresponding ASCII set like in JS.
